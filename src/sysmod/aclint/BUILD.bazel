@@ -7,14 +7,14 @@ cc_library(
     deps = [
       "//src/sysmod:device",
       "//src/sysmod/clint:clint",
-      "//src/common:svdpi",
+      "//src/transactors/axi_sw:axi",
+      "//src/transactors/axi_sw:axi_sw_mst_rpc",
       "@cvm//:registry",
       "@cvm//:plusargs",
       "@cvm//:logger",
-    ] + select({
-        "//src:use_bzlmod": ["@boost.algorithm"],
-        "//conditions:default": [],
-    }),
+      "@cvm//:topology",
+      "@opensrc-nlohmann-json//:json",
+    ],
     visibility = ["//visibility:public"],
 )
 
