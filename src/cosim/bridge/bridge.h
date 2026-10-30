@@ -223,6 +223,7 @@ private:
   bool is_cracked_csr(const std::string& instr);
   bool is_cracked_amocas(const std::string& instr);
   bool is_vset(const std::string& instr);
+  bool is_hyp_trap_csr(uint64_t addr);
   std::string vtype_str(uint64_t vtype_val);
   bool found_in_list(const std::string& num, const std::string& list);
   bool resynch_needed(const hart_id_t& hart, const rv_instr_t& d, const std::string& instr, const whisper_state_t& w, std::string& resource, std::string& dut, std::string& iss);
@@ -314,6 +315,8 @@ private:
       {0x25C, "vstopei"}, // Virtual Supervisor Top External Interrupt
       {0xEB0, "vstopi"},  // Virtual Supervisor Top Interrupt
   };
+
+  const std::array<const csr_base*, 4> hypervisor_trap_csrs_ = {&mtinst, &mtval2, &htval, &htinst};
 
   // MCM order map needed for periodic cosim
   std::unordered_map<uint64_t, int> mcm_orders_;
