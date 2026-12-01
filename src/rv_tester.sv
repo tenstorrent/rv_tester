@@ -203,6 +203,7 @@ module rv_tester
 
   logic terminate_1T = '0;
   logic cvm_done_drained;
+  logic quiesce_timed_out;
   logic terminated_1T = '0;
   logic rerun_now;
   rv_tester_pkg::terminate_t rv_tester_error_terminate;
@@ -262,12 +263,16 @@ module rv_tester
 `else    
   assign terminate           = (core_terminate_conditions || quiesce_counter > 0) && !rv_tester_reset && !warm_reset;
 `endif   
-  assign terminate_now       = (unconditional_terminate && sysmod_terminate) || (cvm_done_drained &&terminate_1T && (quiesced || (quiesce_timeout != 0 && (quiesce_counter >= quiesce_timeout))) && !warm_reset) || dut_terminate || warm_reset_now;
+  assign terminate_now       = (unconditional_terminate && sysmod_terminate) || (cvm_done_drained &&terminate_1T && (quiesced || quiesce_timed_out) && !warm_reset) || dut_terminate || warm_reset_now;
 
   assign rerun_now           = terminated && !terminated_1T && num_reruns != -1 && ((num_reruns > 0) || (warm_reset_en && (num_resets <= target_num_resets)) || shifted_dut_reset_req);
 
   assign cvm_done         = quiesce_counter > int'(CVM_DONE_DELAY_CYCLES);  // reuse quiesce counter which starts incrementing after terminate
   assign cvm_done_drained = quiesce_counter > int'(CVM_DONE_DELAY_CYCLES + CVM_DONE_DRAINED_DELAY_CYCLES);
+
+  localparam int CVM_DRAIN_CYCLES = int'(CVM_DONE_DELAY_CYCLES + CVM_DONE_DRAINED_DELAY_CYCLES);
+  // Subtraction form avoids 32-bit overflow for large +quiesce_timeout values
+  assign quiesce_timed_out = (quiesce_timeout != 0) && (quiesce_counter - CVM_DRAIN_CYCLES >= quiesce_timeout);
 
   /*
    * Don't put an DPI calls here, zebu gets confused when signals are driven
