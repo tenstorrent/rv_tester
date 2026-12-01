@@ -809,6 +809,8 @@ end
                      .clocks,
                      .rvt_reload_d2,
                      .timeouts_rescaled,
+                     .sys_reset_tb(sys_reset[TB_CLK_IDX]),
+                     .sys_reset_core(sys_reset[CORE_CLK_IDX]),
                      .rvfi(rvfi[NRETS_CUMSUM[c] +: NRETS[c]]),
                      .csri(csri[c]),
                      .mcmi_read(mcmi_read[NREADS_CUMSUM[c] +: NREADS[c]]),
