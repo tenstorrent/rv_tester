@@ -46,6 +46,7 @@ DEFINE_int32(trace_timeout, 60000, "trace test end timeout after to host end cal
 DEFINE_int32(freq_switch_ncycles, 5000, "Switch clk frequencies after freq_switch_ncycles");
 DEFINE_int32(clk_profile, 0, "Clk profile to drive various clocks");
 DEFINE_bool(dyn_clk_switch, false, "Enable dynamic clk switching");
+DEFINE_bool(clk_profile_timeout_scale, true, "Under +dyn_clk_switch, rescale max_cycle, max_stall_cycle and quiesce_timeout from their +clk_profile values on every clock profile change");
 DEFINE_validator(num_reruns, &validate_ge0);
 DEFINE_string(gen_clocks_verbosity, "HIGH", "verbosity at which to generate clocks with cvm::logger prints");
 DEFINE_string(gen_timestamp_verbosity, "HIGH", "verbosity at which to generate timestamps with cvm::logger prints");

@@ -31,7 +31,7 @@ module top
     localparam bit [NCLKS-1:0][31:0] CLOCK_FREQ_MHZ = clk_set(2000, 2000, 1000, 500, 100);
 
     localparam CLK_PROFILE_FREQ_MHZ = {
-        clk_set(2100, 2100, 2100, 2100, 2100),
+        clk_set(2100,  700, 2100, 2100, 2100),
         clk_set(2100, 2100, 2100, 2100, 2100),
         clk_set(2100, 2100, 2100, 2100, 2100),
         clk_set(2100, 2100, 2100, 2100, 2100),
