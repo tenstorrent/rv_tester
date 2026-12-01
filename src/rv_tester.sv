@@ -74,6 +74,9 @@ module rv_tester
   int freq_switch_ncycles = 0;
   bit dyn_clk_switch = '0;
   bit rv_tester_reset_d1 = '0;
+  bit clk_profile_timeout_scale = '0;
+  bit clk_profile_changed = '0;
+  bit timeouts_rescaled = '0;
 
   if (EXTERNAL_CLOCK) begin
     for (genvar c = 0; c < NCLKS; c++) begin
@@ -123,6 +126,7 @@ module rv_tester
   always @(posedge dut_clk[TB_CLK_IDX]) begin
     rv_tester_reset_d1 <= rv_tester_reset;
     clock_mode         <= clock_mode_next;
+    clk_profile_changed <= dyn_clk_switch && clk_profile_timeout_scale && clock_mode_next != clock_mode;
     if (clock_mode_next != clock_mode) begin
       $display("<%0d> rv_tester: clock_mode %0d -> %0d", clocks, clock_mode, clock_mode_next);
     end
@@ -138,6 +142,7 @@ module rv_tester
   import "DPI-C" function int rv_tester_init(); // dummy return value so that this gets called immediately. need this to happen before any other DPIs are called.
   import "DPI-C" function void rv_tester_set_clock_freq(input int unsigned profile, input int unsigned clk, input int unsigned freq_mhz);
   import "DPI-C" function void rv_tester_clk_profile_error(input int profile, input int max_profile);
+  import "DPI-C" function void rv_tester_scale_timeouts(input int unsigned profile, input int unsigned start_profile, input int unsigned tb_clk, input int unsigned core_clk);
   import "DPI-C" function void rv_tester_set_seed();
   import "DPI-C" context function void rv_tester_cvm_error_handler();
   import "DPI-C" context function void rv_tester_parse_memmap(int unsigned no_addr_rules, int num_ways, int num_sets, int num_blocks, int addr_width, int data_width);
@@ -451,6 +456,7 @@ module rv_tester
         freq_switch_ncycles             <= cvm_plusargs::get_int("freq_switch_ncycles");
         clk_profile                     <= checked_clk_profile(_clk_profile);
         dyn_clk_switch                  <= cvm_plusargs::get_bool("dyn_clk_switch") != '0;
+        clk_profile_timeout_scale       <= cvm_plusargs::get_bool("clk_profile_timeout_scale") != '0;
         call_finish                     <= cvm_plusargs::get_bool("terminate_call_finish") != '0;
         gen_clocks                      <= _cvm_verbosity >= _gen_clocks_verbosity;
         gen_timestamp                   <= _cvm_verbosity >= _gen_timestamp_verbosity;
@@ -473,6 +479,11 @@ module rv_tester
         curr_cvm_verbosity <= cvm_verbosity;
       end
     end
+    if (clk_profile_changed) begin
+      rv_tester_scale_timeouts(32'(clock_mode), 32'(clk_profile), TB_CLK_IDX, CORE_CLK_IDX);
+      quiesce_timeout <= cvm_plusargs::get_int("quiesce_timeout");
+    end
+    timeouts_rescaled <= clk_profile_changed;
     num_reruns      <= num_reruns - int'(rerun_now);
     if (num_reruns < 0) begin
       num_reruns  <= cvm_plusargs::get_int("num_reruns");
@@ -792,6 +803,7 @@ end
                      .dut_reset(dut_reset[TB_CLK_IDX]),
                      .clocks,
                      .rvt_reload_d2,
+                     .timeouts_rescaled,
                      .rvfi(rvfi[NRETS_CUMSUM[c] +: NRETS[c]]),
                      .csri(csri[c]),
                      .mcmi_read(mcmi_read[NREADS_CUMSUM[c] +: NREADS[c]]),

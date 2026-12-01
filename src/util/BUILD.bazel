@@ -2,7 +2,7 @@ cc_library(
     name = "clock_profiles",
     srcs = ["clock_profiles.cpp"],
     hdrs = ["clock_profiles.h"],
-    deps = ["@cvm//:logger"],
+    deps = ["@cvm//:logger", "@cvm//:plusargs"],
     strip_include_prefix = ".",
     include_prefix = "rv_tester_util",
     alwayslink = True,

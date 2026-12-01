@@ -99,7 +99,7 @@ sh_test(
     tags = ["no-valgrind"],
 )
 
-# TB_CLK clocks clock_mode and is itself switched. Profiles 2-6 share every
+# TB_CLK clocks clock_mode and is itself switched. Profiles 2-5 share every
 # frequency, so top.sv also fails if a switch disturbs a clock whose frequency
 # did not change.
 sh_test(
@@ -111,6 +111,24 @@ sh_test(
         "+freq_switch_ncycles=20",
     ],
     data = SW_1C_DATA,
+)
+
+# Profile 6 runs CORE_CLK 3x slower against TB_CLK than profile 1, so the
+# TB_CLK-counted +max_cycle is tripled on entering it and restored on leaving.
+# EXPECT_ERROR matches the restore message, which is not an error.
+sh_test(
+    name = "dyn_clk_switch_timeout_scale_1c_verilator",
+    srcs = ["//test/sw_testbench/testlists:sim.sh"],
+    args = SW_1C_ARGS + [
+        "+clk_profile=1",
+        "+dyn_clk_switch",
+        "+freq_switch_ncycles=20",
+    ],
+    data = SW_1C_DATA,
+    env = {
+        "EXPECT_AFTER": "clock profile 6: \\+max_cycle scaled from 10000000 to 30000000",
+        "EXPECT_ERROR": "clock profile 1: \\+max_cycle scaled from 30000000 to 10000000",
+    },
 )
 
 sh_test(
@@ -191,6 +209,7 @@ test_suite(
         ":clk_profile_1c_verilator",
         ":clk_profile_out_of_range_1c_verilator",
         ":dyn_clk_switch_1c_verilator",
+        ":dyn_clk_switch_timeout_scale_1c_verilator",
         ":infinite_2c_verilator",
         ":dyn_clk_switch_2c_verilator",
         ":hart_mhartid_imsic_ipi_8c_verilator",
