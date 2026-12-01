@@ -122,6 +122,10 @@ module cosim
       input dut_reset,
       input rvt_reload_d2,
       input timeouts_rescaled,
+      // rv_tester_reset pulse (the cycle rv_tester_init() reparsed the plusargs), delayed by
+      // sys_reset[] into the tb_clk / clk domain. Re-arms the read-once plusarg latches below.
+      input sys_reset_tb,
+      input sys_reset_core,
       input logic [63:0] clocks,
       input rule_t [NoAddrRules-1:0] addr_map,
       input rvfi_t [NRET-1:0] rvfi,
@@ -264,6 +268,7 @@ module cosim
   longint unsigned psc_off_low  = '0;
   longint unsigned psc_off_high = '0;
   bit to_host;
+  bit eot_is_tohost;                             // latched is_eot_tohost(), see the read-once block below
   longint unsigned cosim_period='0;
   int unsigned PSC_period=0;
 
@@ -557,6 +562,11 @@ module cosim
 
   longint unsigned mb;
   int unsigned pls, mds, mcs, mm, dm_id, ax_id;
+  // RVBBL-10126: the reset branch used to reissue the 7 reads on every clk while reset was held
+  // (~20k blocking DPI round trips per reset on ZeBu). Read once on the first cycle of a reset
+  // window, and again on the rv_tester_reset pulse (plusargs reparsed by rv_tester_init(), which
+  // can land inside an already open reset window) and on rvt_reload_d2.
+  bit mmr_plusargs_loaded;
 
   always_ff @(posedge clk) begin
     if (reset) begin
@@ -582,7 +592,7 @@ module cosim
       mmr_hi_addr <= PA_WIDTH'(mb | (64'(mm) << pls) | (64'(ax_id) << mds) + 64'hFFFF);
       dm_mmr_base <= PA_WIDTH'(mb | (64'(dm_id) << mds) | (64'(mm) << pls));
     end
-    if (reset || rvt_reload_d2) begin
+    if ((reset || rvt_reload_d2) && (!mmr_plusargs_loaded || sys_reset_core || rvt_reload_d2)) begin
       mb <= cvm_plusargs::get_ulongint("mmr_base_addr");
       pls <= cvm_plusargs::get_uint("priv_level_start_bit");
       mds <= cvm_plusargs::get_uint("mmr_device_id_start_bit");
@@ -591,6 +601,7 @@ module cosim
       dm_id <= cvm_plusargs::get_uint("dm_device_id");
       ax_id <= cvm_plusargs::get_uint("axisw_device_id");
     end
+    mmr_plusargs_loaded <= reset || rvt_reload_d2;
   end
   for(genvar n=0;n<NRET;n=n+1) begin
     assign sc_rw[n]        = rvfi[n].valid & ((rvfi[n].insn[6:0] == 7'b0101111) & (rvfi[n].insn[14:13] == 2'b01)  & (rvfi[n].insn[31:27] == 5'b00011));
@@ -820,19 +831,27 @@ end
   end
 
 
+  // RVBBL-10126: read once per reset window / rv_tester_reset pulse / reload instead of every
+  // tb_clk while reset is held (see mmr_plusargs_loaded). is_eot_tohost() only reads FLAGS_eot,
+  // so it is latched with the plusargs; eot_addr and terminate are still applied every cycle.
+  bit flag_plusargs_loaded;
   always @(posedge tb_clk) begin
     if (reset || rvt_reload_d2) begin
       /* verilator lint_off BLKSEQ */
-      rvfi_enabled = (cvm_plusargs::get_bool("rvfi") != '0) & (location != cvm_topology::nil);
-      cache_model_enabled = (cvm_plusargs::get_bool("cache_model_en") != '0);
-      mcm_enabled = (cvm_plusargs::get_bool("mcm") != '0);
-      offline_dpi = (cvm_plusargs::get_bool("offline_dpi") != '0);
-      offline_dpi_test = (cvm_plusargs::get_bool("offline_dpi_test") != '0);
-      to_host = ((is_eot_tohost() == 1) | (eot_addr != '0));
-      poke_mip_timer = (cvm_plusargs::get_bool("poke_mip_timer") != '0);
+      if (!flag_plusargs_loaded || sys_reset_tb || rvt_reload_d2) begin
+        rvfi_enabled = (cvm_plusargs::get_bool("rvfi") != '0) & (location != cvm_topology::nil);
+        cache_model_enabled = (cvm_plusargs::get_bool("cache_model_en") != '0);
+        mcm_enabled = (cvm_plusargs::get_bool("mcm") != '0);
+        offline_dpi = (cvm_plusargs::get_bool("offline_dpi") != '0);
+        offline_dpi_test = (cvm_plusargs::get_bool("offline_dpi_test") != '0);
+        eot_is_tohost = (is_eot_tohost() == 1);
+        poke_mip_timer = (cvm_plusargs::get_bool("poke_mip_timer") != '0);
+      end
+      to_host = (eot_is_tohost | (eot_addr != '0));
       terminate.terminate = '0;
       /* verilator lint_on BLKSEQ */
     end
+    flag_plusargs_loaded <= reset || rvt_reload_d2;
   end
 
   function void cosim_terminate ();
@@ -1656,8 +1675,13 @@ end
     end
   end
 
+  // RVBBL-10126: read once per reset window / rv_tester_reset pulse / reload (see
+  // mmr_plusargs_loaded). max_cycle, max_instr and num_harts are rewritten by the C++ configure
+  // step of rv_tester_init(), which is why the sys_reset_tb re-read is required.
+  bit limit_plusargs_loaded;
   always @(posedge tb_clk) begin
-    if (reset || rvt_reload_d2) begin
+    limit_plusargs_loaded <= reset || rvt_reload_d2;
+    if ((reset || rvt_reload_d2) && (!limit_plusargs_loaded || sys_reset_tb || rvt_reload_d2)) begin
       /* verilator lint_off BLKSEQ */
       max_stall_cycle <= cvm_plusargs::get_ulongint("max_stall_cycle");
       max_cycle <= cvm_plusargs::get_ulongint("max_cycle");
