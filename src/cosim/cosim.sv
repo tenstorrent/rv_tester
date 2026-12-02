@@ -566,7 +566,13 @@ module cosim
   // (~20k blocking DPI round trips per reset on ZeBu). Read once on the first cycle of a reset
   // window, and again on the rv_tester_reset pulse (plusargs reparsed by rv_tester_init(), which
   // can land inside an already open reset window) and on rvt_reload_d2.
-  bit mmr_plusargs_loaded;
+  logic mmr_plusargs_read;
+  rv_tester_plusarg_read_once u_mmr_plusargs_read_once (
+    .clk     (clk),
+    .active  (reset || rvt_reload_d2),
+    .rearm   (sys_reset_core || rvt_reload_d2),
+    .do_read (mmr_plusargs_read)
+  );
 
   always_ff @(posedge clk) begin
     if (reset) begin
@@ -592,7 +598,7 @@ module cosim
       mmr_hi_addr <= PA_WIDTH'(mb | (64'(mm) << pls) | (64'(ax_id) << mds) + 64'hFFFF);
       dm_mmr_base <= PA_WIDTH'(mb | (64'(dm_id) << mds) | (64'(mm) << pls));
     end
-    if ((reset || rvt_reload_d2) && (!mmr_plusargs_loaded || sys_reset_core || rvt_reload_d2)) begin
+    if (mmr_plusargs_read) begin
       mb <= cvm_plusargs::get_ulongint("mmr_base_addr");
       pls <= cvm_plusargs::get_uint("priv_level_start_bit");
       mds <= cvm_plusargs::get_uint("mmr_device_id_start_bit");
@@ -601,7 +607,6 @@ module cosim
       dm_id <= cvm_plusargs::get_uint("dm_device_id");
       ax_id <= cvm_plusargs::get_uint("axisw_device_id");
     end
-    mmr_plusargs_loaded <= reset || rvt_reload_d2;
   end
   for(genvar n=0;n<NRET;n=n+1) begin
     assign sc_rw[n]        = rvfi[n].valid & ((rvfi[n].insn[6:0] == 7'b0101111) & (rvfi[n].insn[14:13] == 2'b01)  & (rvfi[n].insn[31:27] == 5'b00011));
@@ -832,13 +837,20 @@ end
 
 
   // RVBBL-10126: read once per reset window / rv_tester_reset pulse / reload instead of every
-  // tb_clk while reset is held (see mmr_plusargs_loaded). is_eot_tohost() only reads FLAGS_eot,
-  // so it is latched with the plusargs; eot_addr and terminate are still applied every cycle.
-  bit flag_plusargs_loaded;
+  // tb_clk while reset is held (see u_mmr_plusargs_read_once). Shared by the two tb_clk reset
+  // blocks below (same clock, same window). is_eot_tohost() only reads FLAGS_eot, so it is latched
+  // with the plusargs; eot_addr and terminate are still applied every cycle.
+  logic tb_plusargs_read;
+  rv_tester_plusarg_read_once u_tb_plusargs_read_once (
+    .clk     (tb_clk),
+    .active  (reset || rvt_reload_d2),
+    .rearm   (sys_reset_tb || rvt_reload_d2),
+    .do_read (tb_plusargs_read)
+  );
   always @(posedge tb_clk) begin
     if (reset || rvt_reload_d2) begin
       /* verilator lint_off BLKSEQ */
-      if (!flag_plusargs_loaded || sys_reset_tb || rvt_reload_d2) begin
+      if (tb_plusargs_read) begin
         rvfi_enabled = (cvm_plusargs::get_bool("rvfi") != '0) & (location != cvm_topology::nil);
         cache_model_enabled = (cvm_plusargs::get_bool("cache_model_en") != '0);
         mcm_enabled = (cvm_plusargs::get_bool("mcm") != '0);
@@ -851,7 +863,6 @@ end
       terminate.terminate = '0;
       /* verilator lint_on BLKSEQ */
     end
-    flag_plusargs_loaded <= reset || rvt_reload_d2;
   end
 
   function void cosim_terminate ();
@@ -1675,13 +1686,11 @@ end
     end
   end
 
-  // RVBBL-10126: read once per reset window / rv_tester_reset pulse / reload (see
-  // mmr_plusargs_loaded). max_cycle, max_instr and num_harts are rewritten by the C++ configure
-  // step of rv_tester_init(), which is why the sys_reset_tb re-read is required.
-  bit limit_plusargs_loaded;
+  // RVBBL-10126: read once per reset window / rv_tester_reset pulse / reload (tb_plusargs_read,
+  // see u_tb_plusargs_read_once). max_cycle, max_instr and num_harts are rewritten by the C++
+  // configure step of rv_tester_init(), which is why the sys_reset_tb re-read is required.
   always @(posedge tb_clk) begin
-    limit_plusargs_loaded <= reset || rvt_reload_d2;
-    if ((reset || rvt_reload_d2) && (!limit_plusargs_loaded || sys_reset_tb || rvt_reload_d2)) begin
+    if (tb_plusargs_read) begin
       /* verilator lint_off BLKSEQ */
       max_stall_cycle <= cvm_plusargs::get_ulongint("max_stall_cycle");
       max_cycle <= cvm_plusargs::get_ulongint("max_cycle");
