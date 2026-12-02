@@ -1082,11 +1082,15 @@ void bridge::pre_step_exception_poke(hart_id_t hart, const rv_instr_t& d) {
   if ((load_bus_error || pending_load_fault) && ecause != LD_ACCESS_FAULT)
     ecause = LD_ACCESS_FAULT;
 
+  // The reference model has no source for HARDWARE_ERROR, and an uncorrectable error
+  // on an implicit access (page table walk) is not reported through pc/mem error flags.
+
   bool should_inject = parser::find(cosim_resynch_excp_addr_, ecause, d.trap_addr) ||
                        parser::find(cosim_resynch_excp_, ecause) ||
                        d.pc.error ||
                        d.mem_read.error ||
-                       pending_load_fault;
+                       pending_load_fault ||
+                       (d.excp && ecause == HARDWARE_ERROR);
 
   if (!should_inject)
     return;
