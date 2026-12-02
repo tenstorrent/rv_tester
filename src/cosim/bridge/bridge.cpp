@@ -3861,11 +3861,7 @@ void bridge::report_metrics() {
 
   // DUT csr values
   if (dump_csr_metrics) {
-    // The DUT copies of the vector CSRs are only dumped on a cosim mismatch
-    static const std::unordered_set<std::string_view> dut_csr_mismatch_only = {"vstart", "vxsat", "vxrm", "vcsr", "vl", "vtype", "vlenb"};
     for (const auto* csr : csr_map) {
-      if (mismatch_res_ == "" && dut_csr_mismatch_only.count(csr->name))
-        continue;
       uint64_t csr_data = get_csr(id_, src_t::dut, csr->address);
       print(cvm::NONE, "INFO_PASS_METRIC:{{\"hart{}_dut_csr_{}\": \"0x{:x}\"}}\n", id_, csr->name, csr_data);
     }
