@@ -83,6 +83,7 @@ void rvfi::configure() {
   connect<
       rv_tester_transactions::cosim::m_reset<>,
       rv_tester_transactions::cosim::m_disable_checks<>,
+      rv_tester_transactions::cosim::m_drain<>,
       rv_tester_transactions::cosim::m_rvfi<>,
       rv_tester_transactions::cosim::m_steps<>,
       rv_tester_transactions::cosim::m_gp_regs<>,
@@ -99,9 +100,7 @@ void rvfi::configure() {
       rv_tester_transactions::cosim::m_debug<>,
       bridge::error_loc>(loc_);
 
-  connect<
-      rv_tester::terminate_called,
-      rv_tester::terminate_called_mem_checks>(cvm::topology::get_from_type("PLATFORM", 0));
+  connect<rv_tester::terminate_called_mem_checks>(cvm::topology::get_from_type("PLATFORM", 0));
 
   if (bridge_)
     bridge_->configure();
@@ -112,12 +111,41 @@ void rvfi::configure() {
 rvfi::~rvfi() {
   uint32_t ncores = cvm::topology::attr(cvm::topology::get_from_type("PLATFORM", 0), "NHARTS").second;
   if (FLAGS_rvfi && ncores == 1 && (count_ == 1) && (FLAGS_offline_dpi == false))
-    cvm::log(cvm::ERROR, "Error: rvfi termination without processing any instructions\n");
+    cvm::log(cvm::ERROR, "rvfi termination without processing any instructions\n");
 }
 
 void rvfi::check() {
   // bridge_->report_metrics();
 }
+
+// Last message on this cosim's m_rvfi stream at cvm_done, so every earlier m_rvfi has arrived (RVDE-31810).
+void rvfi::process(const rv_tester_transactions::cosim::m_drain<>& m_drain) {
+  cvm::log(cvm::HIGH, "[RVFI] drained at cycle {}, stopping further rvfi processing\n", m_drain.cycle);
+  terminated_ = true;
+  if (bridge_)
+    bridge_->report_metrics();
+}
+
+// Holds the final shutdown until this cosim's m_drain arrives; registry reset domain 1 so warm-reset shutdowns (domain 0) skip it.
+class rvfi_drain {
+public:
+  rvfi_drain(cvm::topology::loc_t loc, unsigned) : loc_(loc) {}
+
+  void configure() {
+    out_of_reset_ = drained_ = false;
+    cvm::registry::messenger.connect<rv_tester_transactions::cosim::m_reset<>>(loc_, [this](const auto&) { out_of_reset_ = true; });
+    cvm::registry::messenger.connect<rv_tester_transactions::cosim::m_drain<>>(loc_, [this](const auto&) { drained_ = out_of_reset_; });
+  }
+
+  bool shutdown_ready() { return !FLAGS_rvfi || !out_of_reset_ || drained_; }
+
+private:
+  cvm::topology::loc_t loc_;
+  bool out_of_reset_ = false;
+  bool drained_ = false;
+};
+
+REGISTRY_register_with_reset(rvfi_drain, COSIM, cvm::registry::all, 1);
 
 bool rvfi::patch_access(uint64_t addr) {
   if (!patch_mode_)
@@ -509,7 +537,7 @@ void rvfi::make_instr(const rv_tester_transactions::cosim::m_rvfi<>& m_rvfi, rv_
     }
 
     if (!priv_to_string.count(static_cast<priv>(instr.priv))) {
-      cvm::log(cvm::ERROR, "Error: Invalid rvfi privilege mode: {:#x}\n", instr.priv);
+      cvm::log(cvm::ERROR, "Invalid rvfi privilege mode: {:#x}\n", instr.priv);
       return;
     }
 
@@ -591,7 +619,7 @@ void rvfi::make_instr(const rv_tester_transactions::cosim::m_rvfi<>& m_rvfi, rv_
       }
       priv_ = m_rvfi.mode;
       if (!priv_to_string.count(static_cast<priv>(instr.priv))) {
-        cvm::log(cvm::ERROR, "Error: Invalid rvfi privilege mode: {:#x}\n", instr.priv);
+        cvm::log(cvm::ERROR, "Invalid rvfi privilege mode: {:#x}\n", instr.priv);
         return;
       }
     }
@@ -1107,11 +1135,6 @@ void rvfi::process(const rv_tester::terminate_called_mem_checks&) {
   terminated_ = true;
 }
 
-void rvfi::process(const rv_tester::terminate_called&) {
-  cvm::log(cvm::HIGH, "[RVFI] termination signaled, stopping further rvfi processing\n");
-  terminated_ = true;
-}
-
 void rvfi::process(const bridge::error_loc&) {
   cvm::log(cvm::HIGH, "[RVFI] cosim error, stopping further rvfi processing\n");
   terminated_ = true;
@@ -1135,7 +1158,7 @@ extern "C" __attribute__((weak)) const char* get_stall_probable_cause() {
 }
 
 extern "C" void report_max_stall_timeout(int hart, long long max_stall_cycle) {
-  cvm::log(cvm::ERROR, "\nError: Hart {}: No instruction retired for max_stall_cycle ({}) cycles. {}\n",
+  cvm::log(cvm::ERROR, "Hart {}: No instruction retired for max_stall_cycle ({}) cycles. {}\n",
            hart, static_cast<unsigned long long>(max_stall_cycle), get_stall_probable_cause());
 }
 

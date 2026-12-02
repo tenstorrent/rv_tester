@@ -43,11 +43,10 @@ void mcmi::configure() {
       rv_tester_transactions::cosim::m_mcmi_flush<>,
       rv_tester_transactions::cosim::m_mcmi_writeback<>,
       rv_tester_transactions::cosim::m_mcmi_dfetch<>,
+      rv_tester_transactions::cosim::m_drain<>,
       bridge::error_loc>(loc_);
 
-  connect<
-      rv_tester::terminate_called,
-      rv_tester::terminate_called_mem_checks>(cvm::topology::get_from_type("PLATFORM", 0));
+  connect<rv_tester::terminate_called_mem_checks>(cvm::topology::get_from_type("PLATFORM", 0));
 }
 
 mcmi::~mcmi() {
@@ -336,7 +335,7 @@ void mcmi::process(const rv_tester_transactions::cosim::m_mcmi_insert<>& m_mcmi_
 }
 
 bool mcmi::bypass_pokes_cache(const mem_t& m) {
-  return (m.attr == 0x1000) && !m.v_ext;
+  return m.attr == 0x1000;
 }
 
 void mcmi::process(const rv_tester_transactions::cosim::m_mcmi_bypass<>& m_mcmi_bypass) {
@@ -392,7 +391,7 @@ void mcmi::process(const rv_tester_transactions::cosim::m_mcmi_bypass<>& m_mcmi_
         m.data_vec = data_vec;
         m.v_ext = m_mcmi_bypass.v_ext;
         m.elem_idx = m_mcmi_bypass.elem_idx;
-        bridge_->process_dut_mcm_bypass(m_mcmi_bypass.hart, m, false);
+        bridge_->process_dut_mcm_bypass(m_mcmi_bypass.hart, m, bypass_pokes_cache(m));
       });
 }
 
@@ -436,7 +435,8 @@ void mcmi::process(const rv_tester_transactions::cosim::m_mcmi_ifetch_resp<>& m_
     return;
 
   if (ifetch_reqs_.find(m_mcmi_ifetch_resp.order) == ifetch_reqs_.end()) {
-    cvm::log(cvm::ERROR, "Error: [mcmi] Ifetch resp with no matching req - [id={}]\n", m_mcmi_ifetch_resp.order);
+    cvm::log(cvm::ERROR, "[mcmi] Ifetch resp with no matching req - [id={}]\n", m_mcmi_ifetch_resp.order);
+    return;
   }
 
   mem_t m;
@@ -502,7 +502,7 @@ void mcmi::process(const rv_tester_transactions::cosim::m_mcmi_decode<>& m_mcmi_
 
   bool valid = false;
   if ((!cvm::registry::messenger.call<whisperClient<uint64_t>::whisperMcmDecodeRPC>(cvm::topology::get_from_hierarchy("TOP.PLATFORM.WHISPER_CLIENT", 0), m_mcmi_decode.hart, m_mcmi_decode.cycle, m_mcmi_decode.order, m_mcmi_decode.addr, size, valid) || !valid) && FLAGS_whisper_client_check) {
-    cvm::log(cvm::ERROR, "Error: Hart {}: Failed mcm decode for tag : {}, address : {:#x} , cycle : {}\n", m_mcmi_decode.hart, m_mcmi_decode.order, m_mcmi_decode.addr, m_mcmi_decode.cycle);
+    cvm::log(cvm::ERROR, "Hart {}: Failed mcm decode for tag : {}, address : {:#x} , cycle : {}\n", m_mcmi_decode.hart, m_mcmi_decode.order, m_mcmi_decode.addr, m_mcmi_decode.cycle);
     return;
   }
 }
@@ -514,7 +514,7 @@ void mcmi::process(const rv_tester_transactions::cosim::m_mcmi_devict<>& m_mcmi_
   cvm::log(cvm::FULL, "Remote Procedural Call to Whisper for mcm devict to addr : {:#x}\n", m_mcmi_devict.addr);
   bool valid = false;
   if ((!cvm::registry::messenger.call<whisperClient<uint64_t>::whisperMcmDEvictRPC>(cvm::topology::get_from_hierarchy("TOP.PLATFORM.WHISPER_CLIENT", 0), m_mcmi_devict.hart, m_mcmi_devict.cycle, m_mcmi_devict.addr, valid) || !valid) && FLAGS_whisper_client_check) {
-    cvm::log(cvm::ERROR, "Error: Hart {}: Failed mcm devict for address : {:#x} , cycle : {}\n", m_mcmi_devict.hart, m_mcmi_devict.addr, m_mcmi_devict.cycle);
+    cvm::log(cvm::ERROR, "Hart {}: Failed mcm devict for address : {:#x} , cycle : {}\n", m_mcmi_devict.hart, m_mcmi_devict.addr, m_mcmi_devict.cycle);
     return;
   }
 }
@@ -532,7 +532,7 @@ void mcmi::process(const rv_tester_transactions::cosim::m_mcmi_flush<>& m_mcmi_f
   }
 
   if ((!cvm::registry::messenger.call<whisperClient<uint64_t>::whisperMcmDEvictRPC>(cvm::topology::get_from_hierarchy("TOP.PLATFORM.WHISPER_CLIENT", 0), m_mcmi_flush.hart, m_mcmi_flush.cycle, m_mcmi_flush.addr, valid) || !valid) && FLAGS_whisper_client_check) {
-    cvm::log(cvm::ERROR, "Error: Hart {}: Failed cbo flush mcm devict for address : {:#x} , cycle : {}\n", m_mcmi_flush.hart, m_mcmi_flush.addr, m_mcmi_flush.cycle);
+    cvm::log(cvm::ERROR, "Hart {}: Failed cbo flush mcm devict for address : {:#x} , cycle : {}\n", m_mcmi_flush.hart, m_mcmi_flush.addr, m_mcmi_flush.cycle);
     return;
   }
 }
@@ -545,15 +545,15 @@ void mcmi::process(const rv_tester_transactions::cosim::m_mcmi_writeback<>& m_mc
 
   bool valid = false;
   if ((!cvm::registry::messenger.call<whisperClient<uint64_t>::whisperMcmDWritebackRPC>(cvm::topology::get_from_hierarchy("TOP.PLATFORM.WHISPER_CLIENT", 0), 0, m_mcmi_writeback.cycle, m_mcmi_writeback.addr, valid) || !valid) && FLAGS_whisper_client_check) {
-    cvm::log(cvm::ERROR, "Error: Failed mcm dwriteback for address : {:#x} , cycle : {}\n", m_mcmi_writeback.addr, m_mcmi_writeback.cycle);
+    cvm::log(cvm::ERROR, "Failed mcm dwriteback for address : {:#x} , cycle : {}\n", m_mcmi_writeback.addr, m_mcmi_writeback.cycle);
     return;
   }
 
-  valid = false;
-  if ((!cvm::registry::messenger.call<whisperClient<uint64_t>::whisperMcmDEvictRPC>(cvm::topology::get_from_hierarchy("TOP.PLATFORM.WHISPER_CLIENT", 0), 0, m_mcmi_writeback.cycle, m_mcmi_writeback.addr, valid) || !valid) && FLAGS_whisper_client_check) {
-    cvm::log(cvm::ERROR, "Error: Failed mcm devict after dwriteback for address : {:#x} , cycle : {}\n", m_mcmi_writeback.addr, m_mcmi_writeback.cycle);
-    return;
-  }
+  // valid = false;
+  // if ((!cvm::registry::messenger.call<whisperClient<uint64_t>::whisperMcmDEvictRPC>(cvm::topology::get_from_hierarchy("TOP.PLATFORM.WHISPER_CLIENT", 0), 0, m_mcmi_writeback.cycle, m_mcmi_writeback.addr, valid) || !valid) && FLAGS_whisper_client_check) {
+  //   cvm::log(cvm::ERROR, "Failed mcm devict after dwriteback for address : {:#x} , cycle : {}\n", m_mcmi_writeback.addr, m_mcmi_writeback.cycle);
+  //   return;
+  // }
 }
 
 void mcmi::process(const rv_tester_transactions::cosim::m_mcmi_dfetch<>& m_mcmi_dfetch) {
@@ -564,7 +564,7 @@ void mcmi::process(const rv_tester_transactions::cosim::m_mcmi_dfetch<>& m_mcmi_
 
   bool valid = false;
   if ((!cvm::registry::messenger.call<whisperClient<uint64_t>::whisperMcmDFetchRPC>(cvm::topology::get_from_hierarchy("TOP.PLATFORM.WHISPER_CLIENT", 0), 0, m_mcmi_dfetch.cycle, m_mcmi_dfetch.addr, valid) || !valid) && FLAGS_whisper_client_check) {
-    cvm::log(cvm::ERROR, "Error: Failed mcm dfetch for address : {:#x} , cycle : {}\n", m_mcmi_dfetch.addr, m_mcmi_dfetch.cycle);
+    cvm::log(cvm::ERROR, "Failed mcm dfetch for address : {:#x} , cycle : {}\n", m_mcmi_dfetch.addr, m_mcmi_dfetch.cycle);
     return;
   }
 }
@@ -583,7 +583,7 @@ void mcmi::process_ncio_fetches(const rv_tester_transactions::cosim::m_rvfi<>& m
       ncio_fetches_.end());
 }
 
-void mcmi::process(const rv_tester::terminate_called&) {
+void mcmi::process(const rv_tester_transactions::cosim::m_drain<>&) {
   terminated_ = true;
 }
 
@@ -723,7 +723,7 @@ void mcmi::process_amo(mem_t& read) {
                read.tag, read.data, read.pa);
       return;
     }
-    cvm::log(cvm::ERROR, "Error: [mcmi] Amo read with no matching bypass write - inst tag={}\n", read.tag);
+    cvm::log(cvm::ERROR, "[mcmi] Amo read with no matching bypass write - inst tag={}\n", read.tag);
     return;
   }
 
@@ -766,7 +766,7 @@ void mcmi::amo_modify_write_data(amo_op op, uint64_t& read_data, uint64_t& write
       amo_arithmetic<uint64_t>(op, read_data, write_data, size);
     break;
   default:
-    cvm::log(cvm::ERROR, "Error: [mcmi] Invalid amo op size - [op={}, size={}]\n", amo_op_to_string.at(op), size);
+    cvm::log(cvm::ERROR, "[mcmi] Invalid amo op size - [op={}, size={}]\n", amo_op_to_string.at(op), size);
     break;
   }
 }

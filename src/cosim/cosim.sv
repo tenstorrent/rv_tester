@@ -121,6 +121,7 @@ module cosim
       input dut_core_reset,
       input dut_reset,
       input rvt_reload_d2,
+      input timeouts_rescaled,
       input logic [63:0] clocks,
       input rule_t [NoAddrRules-1:0] addr_map,
       input rvfi_t [NRET-1:0] rvfi,
@@ -147,6 +148,7 @@ module cosim
       output int cycles_since_retire,
       output rv_tester_pkg::terminate_t terminate,
       input logic disable_checks,
+      input logic cvm_done,
       output logic boot_done,
       input  logic             devict_cl_valid,
       input  logic [51:0]      devict_cl_addr,
@@ -867,6 +869,13 @@ end
   assign m_disable_checkss[0].data.location    = location;
   assign m_disable_checkss[0].data.cycle       = clocks;
 
+  // Drain marker on the rising edge of cvm_done (RVDE-31810); see rv_tester_transactions.yml.
+  logic cvm_done_d1;
+  always @(posedge clk) cvm_done_d1 <= cvm_done;
+  assign m_drains[0].valid         = RVFI_EN & rvfi_enabled & cvm_done & ~cvm_done_d1;
+  assign m_drains[0].data.location = location;
+  assign m_drains[0].data.cycle    = clocks;
+
   // m_interrupt_pend
 
   // Falling edge detection for rvfi_instr_ucode[0]
@@ -1517,6 +1526,7 @@ end
   assign m_imsic_msis[0].valid = ~suppress_interrupts && imsic_msi.valid && rvfi_enabled;
   assign m_imsic_msis[0].data.location = location;
   assign m_imsic_msis[0].data.cycle = clocks;
+  assign m_imsic_msis[0].data.mon_cycle = imsic_msi.cycle;
   assign m_imsic_msis[0].data.addr = imsic_msi.addr;
   assign m_imsic_msis[0].data.data = imsic_msi.data;
   assign m_imsic_msis[0].data.intr_during_ucode = intr_during_ucode;
@@ -1651,6 +1661,10 @@ end
       psc_off_low  <= cvm_plusargs::get_ulongint("psc_off_low");
       psc_off_high <= cvm_plusargs::get_ulongint("psc_off_high");
       timeout_scale_en <= (cvm_plusargs::get_bool("timeout_scale_en") != '0);
+    end
+    if (timeouts_rescaled) begin
+      max_stall_cycle <= cvm_plusargs::get_ulongint("max_stall_cycle");
+      max_cycle <= cvm_plusargs::get_ulongint("max_cycle");
     end
 
     if (reset) begin

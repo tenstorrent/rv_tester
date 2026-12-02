@@ -73,6 +73,7 @@ DEFINE_uint64(max_cycle, 10000000, "Max cycle limit to terminate the sim");
 DEFINE_int32(debug_excp_mcause, 24, "MCAUSE value for debug exception");
 DEFINE_bool(whisper_client_check, true, "Removing Whisper API client checks");
 DEFINE_bool(hyp_save_restore_en, true, "Save/restore hypervisor masked CSRs on misa.H transition");
+DEFINE_string(hyp_masked_csr, "", "CSRs saved/restored on misa.H transition with their misa.H masked fields. Format: addr:mask,addr:mask");
 DEFINE_bool(translation_check, false, "Do VA-PA translation check");
 DEFINE_bool(emulate_debug_mode, true, "Emulate debug mode by forcing whisper to be in sync with DUT");
 DEFINE_bool(delay_satp_update, false, "Delay satp update till next sfence.vma");
@@ -241,7 +242,6 @@ bridge::bridge(int num_harts, int xlen, int vlen, cvm::topology::loc_t loc, unsi
 
 void bridge::configure() {
   auto platform = cvm::topology::get_from_type("PLATFORM", 0);
-  cvm::registry::messenger.connect<rv_tester::terminate_called>(platform, [this](const auto& v) { return this->process(v); });
   cvm::registry::messenger.connect<rv_tester::terminate_called_mem_checks>(platform, [this](const auto& v) { return this->process(v); });
 
   uint64_t nharts = cvm::topology::attr(platform, "NHARTS").second;
@@ -296,6 +296,9 @@ void bridge::reset(bool rebuild_whisper) {
     cosim_remap_opcode_ = parser::parse_input(FLAGS_cosim_remap_opcode, parser::type_tag<parser::map<uint32_t, uint32_t>>{});
     cosim_remap_opcode_enabled_ = true;
   }
+  hypervisor_mask_map_.clear();
+  for (const auto& [addr, field_mask] : parser::parse_input(FLAGS_hyp_masked_csr, parser::type_tag<parser::map<uint64_t, uint64_t>>{}))
+    hypervisor_mask_map_[addr] = field_mask;
 }
 
 void bridge::store_cbo_inv_addr(const uint64_t& payload) {
@@ -333,6 +336,16 @@ void bridge::csr_init() {
       csr_cac_.Step(id_, false);
     }
   }
+}
+
+void bridge::poke_custom_hypervisor_fields(hart_id_t hart, uint64_t cycle, uint64_t addr, uint64_t field_mask, uint64_t field_value) {
+  uint64_t iss_value = 0;
+  peek_resource(hart, 'c', addr, iss_value);
+  iss_value = (iss_value & ~field_mask) | (field_value & field_mask);
+  poke_resource(hart, cycle, 'c', addr, iss_value);
+  update_csr(hart, src_t::iss, addr, iss_value, field_mask, false, false);
+  update_csr(hart, src_t::dut, addr, iss_value, field_mask, false, false);
+  bridge_log(cvm::MEDIUM, "<{}> misa.H gated fields {:#x} of custom CSR {:#x} set to {:#x}, ISS: {:#x}\n", cycle, field_mask, addr, field_value & field_mask, iss_value);
 }
 
 void bridge::process_compare_gp_regs(hart_id_t hart, uint64_t cycle, const std::array<std::uint64_t, 32>& array) {
@@ -860,6 +873,10 @@ void bridge::compare_dut_whisper_state(hart_id_t hart, const whisper_state_t& w,
 void bridge::process_dut_csr_hw_update(hart_id_t hart, csr_t& c) {
   uint64_t mask = c.csr_wmask & static_cast<uint64_t>(get_csr_poke_mask(hart, c.csr_addr));
   update_csr(hart, src_t::dut, c.csr_addr, c.csr_wdata, mask);
+  if (c.csr_addr == vstart.address) {
+    dut_vstart_ = (dut_vstart_ & ~c.csr_wmask) | (c.csr_wdata & c.csr_wmask);
+    dut_vstart_tag_ = prev_vec_cmode_first_tag_;
+  }
 }
 
 void bridge::process_dut_instr_group_retire(hart_id_t hart, rv_instr_group_t& d) {
@@ -1114,9 +1131,11 @@ void bridge::pre_step_exception_poke(hart_id_t hart, const rv_instr_t& d) {
 
   bool valid;
   bool is_load = d.mem_read.valid || (d.trap_opcode != 0) || load_bus_error || pending_load_fault;
-  bridge_log(cvm::MEDIUM, "<{}> Inject Exception with code={} is_load={} addr={:#x}\n", d.cycle, ecause, is_load, xtval_addr);
+  const bool vec_cmode_elem = is_load && d.tag == prev_vec_cmode_first_tag_ && d.tag == dut_vstart_tag_;
+  const unsigned elem_ix = vec_cmode_elem ? static_cast<unsigned>(dut_vstart_) : 0;
+  bridge_log(cvm::MEDIUM, "<{}> Inject Exception with code={} is_load={} addr={:#x} elem_ix={}\n", d.cycle, ecause, is_load, xtval_addr, elem_ix);
   if ((!cvm::registry::messenger.call<whisperClient<uint64_t>::whisperInjectExceptionRPC>(cvm::topology::get_from_hierarchy("TOP.PLATFORM.WHISPER_CLIENT", 0),
-                                                                                          hart, is_load, ecause, 0, xtval_addr, valid) ||
+                                                                                          hart, is_load, ecause, elem_ix, xtval_addr, valid) ||
        !valid) &&
       FLAGS_whisper_client_check) {
     error("Hart {}: Failed whisper API InjectException\n", hart);
@@ -1334,7 +1353,9 @@ void bridge::pre_step_patch_exit_trap_select(hart_id_t hart, const rv_instr_t& d
   uint64_t w_defer_mip = 0;
   peek_mip(hart, d.cycle, w_mip);
   peek_deferred_interrupts(hart, w_defer_mip);
-  uint64_t defer_mip = w_mip.to_ullong() | w_defer_mip;
+  bool w_seip = false;
+  peek_seip(hart, d.cycle, w_seip);
+  uint64_t defer_mip = w_mip.to_ullong() | w_defer_mip | (uint64_t{w_seip} << SEI);
   uint64_t defer_nmip = nmip_.to_ullong();
 
   if (check_nmi_at_patch_exit_) {
@@ -1942,6 +1963,10 @@ void bridge::update_regs(hart_id_t hart, const rv_instr_t& d) {
                   bool valid = false;
                   uint64_t peek_value = 0;
                   uint64_t poke_value = 0;
+                  if (is_custom_csr(addr)) { // whisper is not aware that this reg + these bits are Hypervisor dependent, so do it manually
+                    poke_custom_hypervisor_fields(hart, d.cycle, addr, hypervisor_mask_map_[addr], value);
+                    continue;
+                  }
                   if (addr == mip.address || addr == mvip.address) {
                     if (addr == mvip.address)
                       continue;
@@ -1985,8 +2010,11 @@ void bridge::update_regs(hart_id_t hart, const rv_instr_t& d) {
             if (misa_h_) {
               // Save CSR values to the temporary map when misa.H becomes zero, rvde-20315
               if (FLAGS_hyp_save_restore_en) {
-                for (const auto& [addr, value] : hypervisor_masked_csr_map_) {
-                  if (addr == mip.address)
+                for (const auto& [addr, field_mask] : hypervisor_mask_map_) {
+                  if (is_custom_csr(addr)) {
+                    peek_resource(hart, 'c', addr, hypervisor_masked_csrs_[addr]);
+                    poke_custom_hypervisor_fields(hart, d.cycle, addr, field_mask, 0);
+                  } else if (addr == mip.address)
                     hypervisor_masked_csrs_[addr] = tmp_mip_latest_.to_ullong();
                   else
                     hypervisor_masked_csrs_[addr] = get_csr(id_, src_t::dut, addr);
@@ -2001,8 +2029,13 @@ void bridge::update_regs(hart_id_t hart, const rv_instr_t& d) {
           }
         }
       }
-      if ((hypervisor_masked_csr_map_.find(c.csr_addr) != hypervisor_masked_csr_map_.end())) {
-        hypervisor_masked_csrs_[c.csr_addr] = (data & modify_csr_mask(hart, c.csr_addr, c.csr_wdata, c.csr_wmask)) | (hypervisor_masked_csrs_[c.csr_addr] & ~modify_csr_mask(hart, c.csr_addr, c.csr_wdata, c.csr_wmask)) | (hypervisor_masked_csrs_[c.csr_addr] & hypervisor_mask_map_[c.csr_addr]);
+      if ((hypervisor_mask_map_.find(c.csr_addr) != hypervisor_mask_map_.end())) {
+        uint64_t saved_mask = modify_csr_mask(hart, c.csr_addr, c.csr_wdata, c.csr_wmask);
+        if (!misa_h_ && FLAGS_hyp_save_restore_en && is_custom_csr(c.csr_addr)) {
+          saved_mask &= ~hypervisor_mask_map_[c.csr_addr];
+          poke_custom_hypervisor_fields(hart, d.cycle, c.csr_addr, hypervisor_mask_map_[c.csr_addr], 0);
+        }
+        hypervisor_masked_csrs_[c.csr_addr] = (data & saved_mask) | (hypervisor_masked_csrs_[c.csr_addr] & ~saved_mask) | (hypervisor_masked_csrs_[c.csr_addr] & hypervisor_mask_map_[c.csr_addr]);
       }
     }
   }
@@ -2411,7 +2444,10 @@ bool bridge::resynch_on_instr(const hart_id_t& hart, const std::string& instr, c
 }
 
 bool bridge::clint_read(const uint64_t& pa) {
-  return memmap::instance().in_range({"clint", "aclint"}, pa);
+  // Prefix match: cluster memmaps use per-cluster tags (aclint_cl0..15), not
+  // a single "clint"/"aclint" entry, so exact-tag lookup never matched (RVBBL-6555).
+  return memmap::instance().in_range_prefix("aclint", pa) ||
+         memmap::instance().in_range_prefix("clint", pa);
 }
 
 bool bridge::tbox_read(const uint64_t& pa) {
@@ -2997,10 +3033,13 @@ void bridge::process_dut_interrupt(hart_id_t hart, rv_intr_t& i) {
     poke_non_standard_interrupt(hart, i.cycle, non_std_intr, i.intr_during_ucode);
   // ================================================================================================================
 
-  // A software clear of LCOFIP retiring inside the counter-overflow propagation
-  // window is stepped in Whisper before the delayed OF poke re-asserts the bit
+  // Hardware never clears LCOFIP, so a clear of that bit is a software write
+  // whatever the packet-level hw tag says: the tag is set by any hardware
+  // change in the same packet, such as a timer set retiring with the csrrc.
+  // A software clear retiring inside the counter-overflow propagation window
+  // is stepped in Whisper before the delayed OF poke re-asserts the bit
   // there, while the DUT applied the hardware set first. Whisper follows the DUT.
-  if (!i.hw && i.mip_clr[LCOFI]) {
+  if (i.mip_clr[LCOFI]) {
     peek_mip(hart, i.cycle, tmp_mip_prev_);
     if (tmp_mip_prev_[LCOFI]) {
       bridge_log(cvm::MEDIUM, "<{}> LCOFI SW clear ordered after delayed OF poke, clearing in Whisper: mip={}\n", i.cycle, to_string(i));
@@ -3015,7 +3054,9 @@ void bridge::process_dut_interrupt(hart_id_t hart, rv_intr_t& i) {
   // Handling needed only for hw interrupts
   if (!i.hw)
     return;
-  if (i.hw && i.mip_clr[LCOFI])
+  // With LCOFIP the only change in the packet, the hw tag can only have come
+  // from the LCOFIP bit itself, which is a harness attribution fault.
+  if (i.mip_clr[LCOFI] && i.mip_clr.count() == 1 && i.mip_set.none() && !i.seip_set && !i.seip_clr)
     error("Hart {}: LCOFI can only be cleared by software write (not HW)\n", hart);
 
   // Handle each interrupt category
@@ -3196,9 +3237,11 @@ void bridge::check_mip_change(std::bitset<64>& mip_prev, std::bitset<64> mip_new
       whisper_mip_age_.erase(SEI);
       whisper_mip_clr_age_.erase(SEI);
     } else if (seip_new) {
-      whisper_mip_age_[SEI]++;
+      whisper_mip_age_[SEI] = 1;
+      whisper_mip_clr_age_.erase(SEI);
     } else {
-      whisper_mip_clr_age_[SEI]++;
+      whisper_mip_clr_age_[SEI] = 1;
+      whisper_mip_age_.erase(SEI);
     }
   }
 }
@@ -3539,6 +3582,15 @@ uint64_t bridge::modify_csr_mask(hart_id_t hart, uint64_t addr, uint64_t data, u
     }
   }
 
+  // handle mstatus.MPP (upon illegal value, leave it unchanged)
+  if ((addr == mstatus.address) || (addr == mnstatus.address)) {
+    uint64_t cur = get_csr(hart, src_t::dut, addr);
+    uint64_t next = (cur & ~result) | (data & result);
+    uint64_t mpp = (next & mstatus_mpp_mask) >> mstatus_mpp_pos;
+    if (std::find(mstatus_mpp_legal_values.begin(), mstatus_mpp_legal_values.end(), mpp) == mstatus_mpp_legal_values.end())
+      result &= ~mstatus_mpp_mask;
+  }
+
   if (addr == srmcfg.address) {
     uint64_t eff_data = data & mask;
     result = 0xfff0fff;
@@ -3731,13 +3783,9 @@ void bridge::process(const rv_tester::terminate_called_mem_checks&) {
   }
 }
 
-void bridge::process(const rv_tester::terminate_called&) {
-  if (!metrics_reported_)
-    report_metrics();
-  terminated_ = true;
-}
-
 void bridge::report_metrics() {
+  if (metrics_reported_)
+    return;
   metrics_reported_ = true;
   if (!cvm::registry::messenger.call<whisperClient<uint64_t>::whisperConnectedRPC>(cvm::topology::get_from_hierarchy("TOP.PLATFORM.WHISPER_CLIENT", 0)))
     return;

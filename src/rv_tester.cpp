@@ -32,7 +32,7 @@ static bool validate_ge0(const char* flagname, const int value) {
 static bool validate_debug_cycle_off(const char* flagname, const uint64_t value);
 
 DEFINE_int32(perf_period, 0, "cycles to wait to report clock performance");
-DEFINE_int32(quiesce_timeout, 600, "cycles to wait after eot condition before calling $finish");
+DEFINE_int32(quiesce_timeout, 2000, "cycles to wait for quiesce after the CVM drain window ends (0 = no timeout)");
 DEFINE_int32(flush_timeout, 30000, "cycles to wait after flush is initiated before calling $finish");
 DEFINE_bool(terminate_call_finish, true, "Call $finish on sim termination");
 DEFINE_int32(num_reruns, 0, "Rerun the same test this many times, to test test chaining for emulation. The test is run for a total of N+1 times.");
@@ -46,6 +46,7 @@ DEFINE_int32(trace_timeout, 60000, "trace test end timeout after to host end cal
 DEFINE_int32(freq_switch_ncycles, 5000, "Switch clk frequencies after freq_switch_ncycles");
 DEFINE_int32(clk_profile, 0, "Clk profile to drive various clocks");
 DEFINE_bool(dyn_clk_switch, false, "Enable dynamic clk switching");
+DEFINE_bool(clk_profile_timeout_scale, true, "Under +dyn_clk_switch, rescale max_cycle, max_stall_cycle and quiesce_timeout from their +clk_profile values on every clock profile change");
 DEFINE_validator(num_reruns, &validate_ge0);
 DEFINE_string(gen_clocks_verbosity, "HIGH", "verbosity at which to generate clocks with cvm::logger prints");
 DEFINE_string(gen_timestamp_verbosity, "HIGH", "verbosity at which to generate timestamps with cvm::logger prints");
@@ -61,6 +62,7 @@ DEFINE_bool(offline_dpi, false, "Enable OFFLINE DPI capture for emulation");
 DEFINE_bool(offline_dpi_test, false, "Enable OFFLINE DPI capture for test mode for simulation");
 DEFINE_string(test_start_label, "", "Actual test starts from here(after kernel and initial setup), in case of MP, provide comma separated labels for each hart"); // used in SOT
 DEFINE_bool(warm_reset_directed_en, false, "enable warm reset directed");
+DEFINE_string(logger_error_prefix, "Error: ", "Prefix prepended to every cvm::ERROR log message");
 
 static bool validate_debug_cycle_off(const char* flagname, const uint64_t value) {
   if ((value == 0) && (FLAGS_cvm_debug_cycle_on > 0))
@@ -93,20 +95,27 @@ std::uint64_t read_rv_tester_cycles() {
 } // namespace
 
 static bool check_called;
+static bool all_domains_shutdown;
 class logger_instrument {
 
 public:
   logger_instrument(cvm::topology::loc_t loc, unsigned) : loc(loc) {};
 
+  static void install_prefix() {
+    cvm::set_logger_prefix([](cvm::verbosity_level v) -> std::string_view {
+      prefix = (timestamp) ? "[" + std::to_string(timestamp) + "ps]" : "";
+      prefix += (clock) ? "[" + std::to_string(clock) + "] " : "";
+      if (v == cvm::ERROR)
+        prefix += FLAGS_logger_error_prefix;
+      return prefix;
+    });
+  }
+
   void configure() {
     clock = 0;
     timestamp = 0;
 
-    cvm::set_logger_prefix([]() -> std::string_view {
-      prefix = (timestamp) ? "[" + std::to_string(timestamp) + "ps]" : "";
-      prefix += (clock) ? "[" + std::to_string(clock) + "] " : "";
-      return prefix;
-    });
+    install_prefix();
 
     cvm::registry::messenger.connect<rv_tester_transactions::logger::cycle<>>(loc, [](const auto& c) { clock = c.clock; });
     cvm::registry::messenger.connect<rv_tester_transactions::logger::timestamp<>>(loc, [](const auto& t) { timestamp = t.timeval; });
@@ -223,6 +232,7 @@ int rv_tester_init() {
   rv_tester_install_crash_handlers();
   cvm::log(cvm::NONE, "[plusargs] Parsing...\n");
   cvm::plusargs::parse();
+  logger_instrument::install_prefix();
 
   return 0;
 }
@@ -238,7 +248,7 @@ void rv_tester_parse_memmap(std::uint32_t no_addr_rules, int /*num_ways*/, int /
   if (!memmap::instance().get(m))
     return;
   if (m.size() > no_addr_rules) {
-    cvm::log(cvm::ERROR, "Error: Test specifying more address rules ({}) than in sv ({})\n", m.size(), no_addr_rules);
+    cvm::log(cvm::ERROR, "Test specifying more address rules ({}) than in sv ({})\n", m.size(), no_addr_rules);
     return;
   }
 
@@ -255,13 +265,19 @@ void rv_tester_parse_memmap(std::uint32_t no_addr_rules, int /*num_ways*/, int /
 
 void rv_tester_build_registry() {
   check_called = false;
+  all_domains_shutdown = false;
   cvm::registry::build();
   cvm::registry::configure();
 }
 
 void rv_tester_domain0_build_registry() {
   check_called = false;
-  cvm::registry::build_domain(0);
+  // A rerun after an all-domain shutdown (e.g. unconditional_terminate) must rebuild every domain before configure().
+  if (all_domains_shutdown)
+    cvm::registry::build();
+  else
+    cvm::registry::build_domain(0);
+  all_domains_shutdown = false;
   cvm::registry::configure();
 }
 
@@ -270,11 +286,13 @@ uint8_t rv_tester_shutdown_registry(bool all_domains) {
     cvm::log(cvm::NONE, "[registry] check...\n");
     cvm::registry::check();
     check_called = true;
+    cvm::registry::messenger.signal<rv_tester::registry_shutdown>(cvm::topology::get_from_type("PLATFORM", 0), rv_tester::registry_shutdown{});
   }
 
   if (all_domains) {
     cvm::log(cvm::NONE, "[registry] shutdown all domains...\n");
-    return cvm::registry::shutdown();
+    all_domains_shutdown = cvm::registry::shutdown();
+    return all_domains_shutdown;
   }
   cvm::log(cvm::NONE, "[registry] shutdown domain:0 (GENERAL)...\n");
   return cvm::registry::shutdown_domain(0);
@@ -290,6 +308,10 @@ void rv_tester_cvm_error() {
   if (!check_called) {
     cvm::registry::check();
   }
+}
+
+void rv_tester_clk_profile_error(const int profile, const int max_profile) {
+  cvm::log(cvm::ERROR, "+clk_profile={} is outside the clock profile table (0..{})\n", profile, max_profile);
 }
 
 void rv_tester_cvm_error_handler() {
@@ -323,7 +345,7 @@ void rv_tester_streaming_dpi_shutdown() {
   }
   cvm::log(cvm::NONE, "[streaming_dpi] shutting down registry\n");
   if (!rv_tester_shutdown_registry(true)) {
-    cvm::log(cvm::ERROR, "Error: [streaming_dpi] failed to shutdown registry\n");
+    cvm::log(cvm::ERROR, "[streaming_dpi] failed to shutdown registry\n");
   }
 }
 
