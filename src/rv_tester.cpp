@@ -32,7 +32,7 @@ static bool validate_ge0(const char* flagname, const int value) {
 static bool validate_debug_cycle_off(const char* flagname, const uint64_t value);
 
 DEFINE_int32(perf_period, 0, "cycles to wait to report clock performance");
-DEFINE_int32(quiesce_timeout, 600, "cycles to wait after eot condition before calling $finish");
+DEFINE_int32(quiesce_timeout, 2000, "cycles to wait for quiesce after the CVM drain window ends (0 = no timeout)");
 DEFINE_int32(flush_timeout, 30000, "cycles to wait after flush is initiated before calling $finish");
 DEFINE_bool(terminate_call_finish, true, "Call $finish on sim termination");
 DEFINE_int32(num_reruns, 0, "Rerun the same test this many times, to test test chaining for emulation. The test is run for a total of N+1 times.");
@@ -46,6 +46,7 @@ DEFINE_int32(trace_timeout, 60000, "trace test end timeout after to host end cal
 DEFINE_int32(freq_switch_ncycles, 5000, "Switch clk frequencies after freq_switch_ncycles");
 DEFINE_int32(clk_profile, 0, "Clk profile to drive various clocks");
 DEFINE_bool(dyn_clk_switch, false, "Enable dynamic clk switching");
+DEFINE_bool(clk_profile_timeout_scale, true, "Under +dyn_clk_switch, rescale max_cycle, max_stall_cycle and quiesce_timeout from their +clk_profile values on every clock profile change");
 DEFINE_validator(num_reruns, &validate_ge0);
 DEFINE_string(gen_clocks_verbosity, "HIGH", "verbosity at which to generate clocks with cvm::logger prints");
 DEFINE_string(gen_timestamp_verbosity, "HIGH", "verbosity at which to generate timestamps with cvm::logger prints");
@@ -307,6 +308,10 @@ void rv_tester_cvm_error() {
   if (!check_called) {
     cvm::registry::check();
   }
+}
+
+void rv_tester_clk_profile_error(const int profile, const int max_profile) {
+  cvm::log(cvm::ERROR, "+clk_profile={} is outside the clock profile table (0..{})\n", profile, max_profile);
 }
 
 void rv_tester_cvm_error_handler() {

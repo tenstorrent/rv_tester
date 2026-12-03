@@ -121,6 +121,7 @@ module cosim
       input dut_core_reset,
       input dut_reset,
       input rvt_reload_d2,
+      input timeouts_rescaled,
       input logic [63:0] clocks,
       input rule_t [NoAddrRules-1:0] addr_map,
       input rvfi_t [NRET-1:0] rvfi,
@@ -1660,6 +1661,10 @@ end
       psc_off_low  <= cvm_plusargs::get_ulongint("psc_off_low");
       psc_off_high <= cvm_plusargs::get_ulongint("psc_off_high");
       timeout_scale_en <= (cvm_plusargs::get_bool("timeout_scale_en") != '0);
+    end
+    if (timeouts_rescaled) begin
+      max_stall_cycle <= cvm_plusargs::get_ulongint("max_stall_cycle");
+      max_cycle <= cvm_plusargs::get_ulongint("max_cycle");
     end
 
     if (reset) begin
