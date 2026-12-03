@@ -48,6 +48,80 @@ sh_test(
     ],
 )
 
+sh_test(
+    name = "axi_sw_tb_read_err_beat_last_verilator",
+    srcs = ["//test/sw_testbench/testlists:sim.sh"],
+    args = [
+        "$(location //test/transactors/axi_sw:axi_sw_tb_verilator)",
+        "+axi_sw_tb_read_beats=2",
+        "+axi_resp_slverr_addr=0xabcd00",
+        "+axi_sw_tb_exp_r_resp=0,2",
+    ],
+    data = [
+        "//test/transactors/axi_sw:axi_sw_tb_verilator",
+    ],
+)
+
+sh_test(
+    name = "axi_sw_tb_read_err_beat_first_verilator",
+    srcs = ["//test/sw_testbench/testlists:sim.sh"],
+    args = [
+        "$(location //test/transactors/axi_sw:axi_sw_tb_verilator)",
+        "+axi_sw_tb_read_beats=2",
+        "+axi_resp_slverr_addr=0xabcd00",
+        "+axi_resp_err_beat=first",
+        "+axi_sw_tb_exp_r_resp=2,0",
+    ],
+    data = [
+        "//test/transactors/axi_sw:axi_sw_tb_verilator",
+    ],
+)
+
+sh_test(
+    name = "axi_sw_tb_read_err_beat_all_verilator",
+    srcs = ["//test/sw_testbench/testlists:sim.sh"],
+    args = [
+        "$(location //test/transactors/axi_sw:axi_sw_tb_verilator)",
+        "+axi_sw_tb_read_beats=2",
+        "+axi_resp_decerr_addr=0xabcd00",
+        "+axi_resp_err_beat=all",
+        "+axi_sw_tb_exp_r_resp=3,3",
+    ],
+    data = [
+        "//test/transactors/axi_sw:axi_sw_tb_verilator",
+    ],
+)
+
+sh_test(
+    name = "axi_sw_tb_read_err_beat_addr_lower_verilator",
+    srcs = ["//test/sw_testbench/testlists:sim.sh"],
+    args = [
+        "$(location //test/transactors/axi_sw:axi_sw_tb_verilator)",
+        "+axi_sw_tb_read_beats=2",
+        "+axi_resp_slverr_addr=0xabcd00-0xabcd1f",
+        "+axi_resp_err_beat=addr",
+        "+axi_sw_tb_exp_r_resp=2,0",
+    ],
+    data = [
+        "//test/transactors/axi_sw:axi_sw_tb_verilator",
+    ],
+)
+
+sh_test(
+    name = "axi_sw_tb_read_err_beat_addr_upper_verilator",
+    srcs = ["//test/sw_testbench/testlists:sim.sh"],
+    args = [
+        "$(location //test/transactors/axi_sw:axi_sw_tb_verilator)",
+        "+axi_sw_tb_read_beats=2",
+        "+axi_resp_slverr_addr=0xabcd20-0xabcd3f",
+        "+axi_resp_err_beat=addr",
+        "+axi_sw_tb_exp_r_resp=0,2",
+    ],
+    data = [
+        "//test/transactors/axi_sw:axi_sw_tb_verilator",
+    ],
+)
+
 test_suite(
     name = "all_smoke",
     tests = [
@@ -55,6 +129,11 @@ test_suite(
         ":axi_sw_tb_fast_write_verilator",
         ":axi_sw_tb_fixed_read_latency_verilator",
         ":axi_sw_tb_fast_write_fixed_read_latency_verilator",
+        ":axi_sw_tb_read_err_beat_last_verilator",
+        ":axi_sw_tb_read_err_beat_first_verilator",
+        ":axi_sw_tb_read_err_beat_all_verilator",
+        ":axi_sw_tb_read_err_beat_addr_lower_verilator",
+        ":axi_sw_tb_read_err_beat_addr_upper_verilator",
     ],
     visibility = ["//visibility:public"],
 )

@@ -4,6 +4,8 @@
 #include <cinttypes>
 #include <cstdio>
 #include <cassert>
+#include <sstream>
+#include <string>
 
 #include "cvm/plusargs.hpp"
 #include "cvm/registry.hpp"
@@ -34,6 +36,26 @@ DEFINE_string(sml, "", "sml");
 DEFINE_bool(ucli, false, "ucli");
 DEFINE_bool(ucli2Proc, false, "ucli2Proc");
 
+DEFINE_uint32(axi_sw_tb_read_beats, 1, "Beats of the read burst covering the 64B line: 1 or 2");
+DEFINE_string(axi_sw_tb_exp_r_resp, "", "Expected RRESP per read beat, comma separated. Missing beats expect OKAY");
+
+static std::uint8_t expected_r_resp(std::uint32_t beat) {
+  std::stringstream ss(FLAGS_axi_sw_tb_exp_r_resp);
+  std::string token;
+  for (std::uint32_t n = 0; std::getline(ss, token, ','); n++)
+    if (n == beat)
+      return std::uint8_t(std::stoul(token));
+  return 0;
+}
+
+static std::uint8_t expected_line_byte(int lane) {
+  if (lane == 0)
+    return 0xee;
+  if (lane == 63)
+    return 0xaa;
+  return (lane < 8 || lane >= 56) ? lane : 0;
+}
+
 extern "C" void get_stim(
     std::uint32_t clocks,
     std::uint8_t* finish,
@@ -60,6 +82,7 @@ extern "C" void get_stim(
     std::uint8_t r_valid,
     std::uint8_t r_id,
     std::uint8_t r_data[64],
+    std::uint8_t r_resp,
     std::uint8_t r_last) {
 
   enum state_t {
@@ -72,6 +95,7 @@ extern "C" void get_stim(
 
   static state_t state;
   static int i;
+  static std::uint32_t beat;
 
   *reset_n = clocks > 15;
   *tb_reset = clocks == 1;
@@ -84,9 +108,12 @@ extern "C" void get_stim(
   if (!*reset_n) {
     state = IDLE;
     i = 0;
+    beat = 0;
   }
 
   const int iterations = 1;
+  const std::uint32_t read_beats = FLAGS_axi_sw_tb_read_beats;
+  const int beat_bytes = 64 / read_beats;
 
   switch (state) {
   case (IDLE):
@@ -120,9 +147,9 @@ extern "C" void get_stim(
     *ar_valid = 1;
     *ar_id = 3;
     *ar_addr = 0xabcd00;
-    *ar_len = 0;
-    *ar_size = 6;
-    *ar_burst = 0;
+    *ar_len = read_beats - 1;
+    *ar_size = read_beats == 1 ? 6 : 5;
+    *ar_burst = read_beats == 1 ? 0 : 1;
     *ar_lock = 0;
     state = READ_DATA;
     break;
@@ -130,12 +157,15 @@ extern "C" void get_stim(
     if (r_valid) {
       if (!(i % 1000))
         printf("%d tb received read data %" PRIx8 "..%" PRIx8 "\n", i, r_data[0], r_data[63]);
-      assert(r_last);
+      printf("tb read beat %u resp %u last %u\n", beat, r_resp, r_last);
       assert(r_id == 3);
-      assert(r_data[0] == 0xee);
-      assert(r_data[63] == 0xaa);
-      for (int i = 1; i < 63; i++)
-        assert(r_data[i] == ((i < 8 || i >= 56) ? i : 0));
+      assert(!!r_last == (beat == read_beats - 1));
+      assert(r_resp == expected_r_resp(beat));
+      for (int lane = beat * beat_bytes; lane < int(beat + 1) * beat_bytes; lane++)
+        assert(r_data[lane] == expected_line_byte(lane));
+      if (++beat < read_beats)
+        break;
+      beat = 0;
       if (++i >= iterations) {
         *finish = 1;
       } else {
