@@ -17,7 +17,7 @@ A component-by-component map of the ``rv_tester`` source tree. Most subsystems c
      - Co-simulation (lockstep) infrastructure: ``bridge/``, ``dut_if/`` (``rvfi/``, ``mcmi/``),
        ``whisper_if/``, ``utils/``. See :doc:`/user_guides/cosim`.
    * - ``src/sysmod/``
-     - System model: address map plus device models (``mem/``, ``clint/``, ``aclint/``,
+     - System model: address map plus device models (``mem/``, ``clint/``,
        ``aplic/``, ``dm/``, ``htif/``, ``trickbox/``, ``io_dev/``, ``mmr_txn_router/``,
        ``sep_entropy_fifo/``, ``heartbeat/``, ``null_dev/``). See :doc:`/user_guides/sysmod`.
    * - ``src/transactors/``

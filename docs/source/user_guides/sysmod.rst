@@ -18,7 +18,7 @@ needing the full RTL of those blocks.
 
                                                           ┌─────────────────── sysmod ───────────────────┐
                                                           │                     ┌──► mem                 │
-  ____  _   _ _____                                       │                     ├──► clint / aclint      │
+  ____  _   _ _____                                       │                     ├──► clint               │
  |  _ \| | | |_   _|  ──AXI──►  transactor  ──C++ txn──►  │  address decode ────┼──► aplic               │
  | | | | | | | | |    ◄───────   (rd/wr)   ◄───────────   │     (dev(addr))     ├──► htif                │
  | |_| | |_| | | |                                        │                     ├──► dm                  │
@@ -40,8 +40,6 @@ Device models
      - Main memory backing store
    * - ``clint/``
      - Core-Local Interruptor (mtime/mtimecmp timer + software interrupts)
-   * - ``aclint/``
-     - Advanced CLINT timer/IPI device
    * - ``aplic/``
      - Advanced Platform-Level Interrupt Controller
    * - ``dm/``

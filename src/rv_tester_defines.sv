@@ -296,8 +296,6 @@ package rv_tester_params;
   input  logic                             mtip               [rv_tester_params::NHARTS-1:0],     \
   input  rv_tester_pkg::interrupt_t        interrupt          [rv_tester_params::NHARTS-1:0],     \
   output rv_tester_params::interrupt_pend_t interrupt_pend    [rv_tester_params::NHARTS-1:0],     \
-  input  logic                             aclint_ref_pulse,                                      \
-  input  logic                             aclint_time_sync,                                      \
   output rv_tester_pkg::mtimeMmr_t         mtime,                                                 \
   output logic [63:0]                      timeCsr            [rv_tester_params::NHARTS-1:0],     \
   output logic                             mtip_pend          [rv_tester_params::NHARTS-1:0],     \
@@ -376,8 +374,6 @@ package rv_tester_params;
   logic                                    mtip            [rv_tester_params::NHARTS-1:0];        \
   rv_tester_pkg::interrupt_t               interrupt       [rv_tester_params::NHARTS-1:0];        \
   rv_tester_params::interrupt_pend_t       interrupt_pend  [rv_tester_params::NHARTS-1:0];        \
-  logic                                    aclint_ref_pulse;                                      \
-  logic                                    aclint_time_sync;                                      \
   rv_tester_pkg::mtimeMmr_t                mtime;                                                 \
   logic [63:0]                             timeCsr         [rv_tester_params::NHARTS-1:0];        \
   logic                                    mtip_pend       [rv_tester_params::NHARTS-1:0];        \

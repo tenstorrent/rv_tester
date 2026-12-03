@@ -10,7 +10,6 @@ def sysmod_gen(name, packet, csr_param, topology, project_overrides_cc, visibili
         name = sysmod_sv,
         srcs = [
             "@rv_tester//src/sysmod:sysmod.sv",
-            "@rv_tester//src/sysmod/aclint:aclint.sv",
         ],
         deps = [
             "@cvm//:plusargs_sv",
@@ -38,7 +37,6 @@ def sysmod_gen(name, packet, csr_param, topology, project_overrides_cc, visibili
           "@rv_tester//src/common:common",
           "@rv_tester//src/sysmod:device",
           "@rv_tester//src/sysmod/clint:clint",
-          "@rv_tester//src/sysmod/aclint:aclint",
           "@rv_tester//src/sysmod/trickbox:trickbox",
           "@rv_tester//src/sysmod/sep_entropy_fifo:sep_entropy_fifo",
           "@rv_tester//src/sysmod/htif:htif",
