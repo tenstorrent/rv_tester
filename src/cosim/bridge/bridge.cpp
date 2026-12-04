@@ -892,15 +892,18 @@ void bridge::process_dut_instr_group_retire(hart_id_t hart, rv_instr_group_t& d)
   if (status != "")
     bridge_log(cac_status_verbosity, "CSR {}", status);
 
+  // A CSR resynch excuses only the group compared right after it.
+  const bool resynch_csr = resynch_csr_;
+  resynch_csr_ = false;
+
   // error on mismatch
   if (!csr_cac_.GetStatus(hart)) {
     std::string csr, dut, iss;
     csr_cac_.GetResourceStr(hart, csr, dut, iss);
     csr = get_csr_name(csr.substr(2));
     csr_cac_.ResetStatus(hart);
-    if (resynch_csr_) {
+    if (resynch_csr) {
       bridge_log(cvm::MEDIUM, "<{}> CSR HW Resynch: Reason=[csr_sw_resynch?]\n", d.cycle);
-      resynch_csr_ = false;
     } else {
       for (const auto& token_csr : cosim_resynch_csr_defaults) {
         if (csr.find(token_csr) != std::string::npos) {
@@ -3647,6 +3650,14 @@ bool bridge::is_csr_allowlist(const std::string& csr_name) {
   return (csr_name.find("c_misa") != std::string::npos);
 }
 
+bool bridge::in_resynch_csr_defaults(const std::string& csr_name) const {
+  for (const auto& token_csr : cosim_resynch_csr_defaults) {
+    if (csr_name.find(token_csr) != std::string::npos)
+      return true;
+  }
+  return false;
+}
+
 bool bridge::is_mtimecmp_mmr(uint64_t addr) {
   return (addr == (mtimecmp_mmr() + (id_ * 8)));
 }
@@ -3659,7 +3670,7 @@ void bridge::update_csr(hart_id_t hart, src_t src, uint64_t addr, uint64_t data,
 
   bool check = false;
   if (auto* csr = CSR::find_csr_by_address(static_cast<std::uint16_t>(addr)); csr && csr->cac_check)
-    check = check_en;
+    check = check_en && !in_resynch_csr_defaults(csr->name);
 
   resource_id_t csr_resource = resource_id_t{
       .resource = resource_t::csr_reg,
