@@ -162,6 +162,7 @@ void whisperClient<URV>::configure() {
   cvm::registry::messenger.procedure<whisperMcmIEvictRPC>(loc_, [this](int hart, uint64_t time, uint64_t addr, bool& valid) { return this->whisperMcmIEvict(hart, time, addr, valid); });
   cvm::registry::messenger.procedure<whisperMcmDEvictRPC>(loc_, [this](int hart, uint64_t time, uint64_t addr, bool& valid) { return this->whisperMcmDEvict(hart, time, addr, valid); });
   cvm::registry::messenger.procedure<whisperMcmDWritebackRPC>(loc_, [this](int hart, uint64_t time, uint64_t addr, bool& valid) { return this->whisperMcmDWriteback(hart, time, addr, valid); });
+  cvm::registry::messenger.procedure<whisperMcmDWritebackDataRPC>(loc_, [this](int hart, uint64_t time, uint64_t addr, const std::vector<uint8_t>& data, uint64_t mask, bool retained, bool& valid) { return this->whisperMcmDWritebackData(hart, time, addr, data, mask, retained, valid); });
   // Add MCM Dfetch RPC
   cvm::registry::messenger.procedure<whisperMcmDFetchRPC>(loc_, [this](int hart, uint64_t time, uint64_t addr, bool& valid) { return this->whisperMcmDFetch(hart, time, addr, valid); });
   cvm::registry::messenger.procedure<whisperMcmDecodeRPC>(loc_, [this](int hart, uint64_t time, uint64_t tag, uint64_t addr, unsigned size, bool& valid) { return this->whisperMcmDecode(hart, time, tag, addr, size, valid); });
@@ -1055,6 +1056,38 @@ bool whisperClient<URV>::whisperMcmDWriteback(int hart, uint64_t time, uint64_t 
   req.size = 0; // currently not sending data as a a part of writeback
   req.buffer.fill(0);
   req.value = 0;
+  req.resource = 0;
+  req.address = addr & ~FLAGS_pa_mask;
+
+  if (not whisperCommand(req, reply)) {
+    return false;
+  }
+
+  valid = reply.type != WhisperMessageType::Invalid;
+  cvm::log(cvm::FULL, "valid : {}\n", valid);
+  return true;
+}
+
+// Writeback carrying the line the RTL wrote out. Whisper writes the bytes
+// selected by mask to its memory after checking them against its cached line
+// (retained: against the values the line held since its last writeback).
+template <typename URV>
+bool whisperClient<URV>::whisperMcmDWritebackData(int hart, uint64_t time, uint64_t addr, const std::vector<uint8_t>& data,
+                                                  uint64_t mask, bool retained, bool& valid) {
+  if (data.size() > req.buffer.size()) {
+    cvm::log(cvm::ERROR, "whisperMcmDWritebackData: data size {} too large\n", data.size());
+    valid = false;
+    return true;
+  }
+  req.hart = hart;
+  req.type = WhisperMessageType::McmDWriteback;
+  req.time = time;
+  req.size = data.size();
+  req.buffer.fill(0);
+  for (size_t i = 0; i < data.size(); ++i)
+    req.buffer[i] = static_cast<char>(data[i]);
+  req.value = mask;
+  req.resource = retained ? 1 : 0;
   req.address = addr & ~FLAGS_pa_mask;
 
   if (not whisperCommand(req, reply)) {

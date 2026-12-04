@@ -496,6 +496,12 @@ cosim:
                 width: 64
             addr:
                 width: 52
+            mask:
+                width: 64
+            data:
+                width: ${TOP.PLATFORM.CLLEN}
+            retained:
+                width: 1
     
     m_mcmi_dfetch:
         domain: 1

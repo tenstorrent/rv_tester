@@ -58,7 +58,7 @@ def rv_tester_repositories(_unused_bzlmod = False):
     maybe(
         git_repository,
         name = "whisper",
-        commit = "bc21deb2b22c69232e1957a590c5bbefeee8ffff",
+        commit = "18108b4b56d06c79839f687fc2c52f2a8f7b98d5",
         shallow_since = "2026-07-15",
         remote = "https://github.com/tenstorrent/whisper.git",
     )

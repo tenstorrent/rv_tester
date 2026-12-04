@@ -541,10 +541,23 @@ void mcmi::process(const rv_tester_transactions::cosim::m_mcmi_writeback<>& m_mc
   if (in_reset_)
     return;
 
-  cvm::log(cvm::FULL, "Remote Procedural Call to Whisper for mcm writeback [sv implementation] to addr : {:#x}\n", m_mcmi_writeback.addr);
+  cvm::log(cvm::FULL, "Remote Procedural Call to Whisper for mcm writeback [sv implementation] to addr : {:#x}, mask : {:#x}, retained : {}\n",
+           m_mcmi_writeback.addr, m_mcmi_writeback.mask, m_mcmi_writeback.retained);
 
   bool valid = false;
-  if ((!cvm::registry::messenger.call<whisperClient<uint64_t>::whisperMcmDWritebackRPC>(cvm::topology::get_from_hierarchy("TOP.PLATFORM.WHISPER_CLIENT", 0), 0, m_mcmi_writeback.cycle, m_mcmi_writeback.addr, valid) || !valid) && FLAGS_whisper_client_check) {
+  bool sent = false;
+  auto whisper = cvm::topology::get_from_hierarchy("TOP.PLATFORM.WHISPER_CLIENT", 0);
+  if (m_mcmi_writeback.mask != 0) {
+    std::vector<uint8_t> data(64);
+    for (size_t i = 0; i < data.size(); ++i)
+      data[i] = static_cast<uint8_t>(((m_mcmi_writeback.data >> (i * 8)) & std::bitset<512>(0xff)).to_ulong());
+    sent = cvm::registry::messenger.call<whisperClient<uint64_t>::whisperMcmDWritebackDataRPC>(
+        whisper, 0, m_mcmi_writeback.cycle, m_mcmi_writeback.addr, data, m_mcmi_writeback.mask, bool(m_mcmi_writeback.retained), valid);
+  } else {
+    sent = cvm::registry::messenger.call<whisperClient<uint64_t>::whisperMcmDWritebackRPC>(
+        whisper, 0, m_mcmi_writeback.cycle, m_mcmi_writeback.addr, valid);
+  }
+  if ((!sent || !valid) && FLAGS_whisper_client_check) {
     cvm::log(cvm::ERROR, "Failed mcm dwriteback for address : {:#x} , cycle : {}\n", m_mcmi_writeback.addr, m_mcmi_writeback.cycle);
     return;
   }
