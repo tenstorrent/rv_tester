@@ -90,7 +90,7 @@ use_repo(pip, "cvm_pypi", "rv_tester_pypi")
 bazel_dep(name = "whisper", version = "0.0.0")
 git_override(
     module_name = "whisper",
-    commit = "ae12a97dc1fdeebd683ab3652828281fb7a900e1",
+    commit = "18108b4b56d06c79839f687fc2c52f2a8f7b98d5",
     remote = "https://github.com/tenstorrent/whisper.git",
 )
 
