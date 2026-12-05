@@ -9,7 +9,7 @@ The DUT's AXI bus traffic arrives (via the transactors) as C++ read/write transa
 ```
                                                           ┌─────────────────── sysmod ───────────────────┐
                                                           │                     ┌──► mem                 │
-  ____  _   _ _____                                       │                     ├──► clint / aclint      │
+  ____  _   _ _____                                       │                     ├──► clint               │
  |  _ \| | | |_   _|  ──AXI──►  transactor  ──C++ txn──►  │  address decode ────┼──► aplic               │
  | | | | | | | | |    ◄───────   (rd/wr)   ◄───────────   │     (dev(addr))     ├──► htif                │
  | |_| | |_| | | |                                        │                     ├──► dm                  │
@@ -27,7 +27,6 @@ The DUT's AXI bus traffic arrives (via the transactors) as C++ read/write transa
 |-----------|--------|
 | `mem/` | Main memory backing store |
 | `clint/` | Core-Local Interruptor (mtime/mtimecmp timer + software interrupts) |
-| `aclint/` | Advanced CLINT timer/IPI device |
 | `aplic/` | Advanced Platform-Level Interrupt Controller |
 | `dm/` | RISC-V Debug Module (halt/resume, DMI access) |
 | `htif/` | Host Target Interface (console + test termination) |

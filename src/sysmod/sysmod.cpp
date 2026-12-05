@@ -20,7 +20,6 @@
 #include "sysmod_rpc.h"
 #include "mem/sysmod_mem.h"
 #include "clint/clint.h"
-#include "aclint/aclint.h"
 #include "dm/dm.h"
 #include "mmr_txn_router/mmr_txn_router.h"
 #include "io_dev/io_dev.h"
@@ -630,12 +629,6 @@ void sysmod::compose() {
             loc_,
             [&](clint::sw_t s) { return this->sw_interrupt(s); });
 
-      } else if (type == "aclint") {
-        // Core CTIME MMR target for the mtime time-broadcast (AXI master write
-        // on MTIME/TIMESYNC writes). Owned by the cluster gflag aclint_ctime_addr.
-        device = std::make_unique<aclint>(tag, base, size, nharts, loc_, masters[FLAGS_sysmod_mmr_mst_idx], FLAGS_aclint_ctime_addr);
-        // MTIP is generated in SV (sysmod.sv aclint model), not via the C++
-        // timer_interrupt messenger path, so no clint::timer_t connect here.
       } else if (type == "mmr_txn_router") {
         device = std::make_unique<mmr_txn_router>(tag, base, size, loc_, masters[FLAGS_sysmod_mmr_mst_idx]);
 
