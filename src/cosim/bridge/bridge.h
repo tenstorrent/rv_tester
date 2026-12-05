@@ -165,6 +165,7 @@ private:
   bool is_custom_csr(uint64_t addr);
   bool is_csr_allowlist(uint64_t addr);
   bool is_csr_allowlist(const std::string& csr_name);
+  bool in_resynch_csr_defaults(const std::string& csr_name) const;
   bool is_mtimecmp_mmr(uint64_t addr);
   bool is_mtime_mmr(uint64_t addr);
   void peek_resource(hart_id_t hart, char resource, uint64_t addr, uint64_t& data);
