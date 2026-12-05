@@ -196,6 +196,13 @@ public:
     return find_entry(addr) != address_list_.cend();
   }
 
+  // Lowest address of the stored range covering addr, or nullopt if none.
+  std::optional<uint64_t> range_start(uint64_t addr) const {
+    if (auto it = find_entry(addr); it != address_list_.cend())
+      return it->lo;
+    return std::nullopt;
+  }
+
   // Check whether counter[idx] for addr is below threshold.
   // Returns false if idx >= N or addr not in any range.
   bool is_count_below_threshold(uint64_t addr, size_t idx) const {

@@ -22,6 +22,7 @@ DEFINE_int32(axi_resp_slverr_threshold, 2, "Threshold upto which  slverr injecti
 DEFINE_int32(axi_resp_decerr_threshold, 2, "Threshold upto which decerr injection happens for a particular address");
 DEFINE_string(axi_resp_slverr_pattern, "", "Pattern for alternating slverr responses in format 'n:e' where n is normal responses and e is error responses");
 DEFINE_string(axi_resp_decerr_pattern, "", "Pattern for alternating decerr responses in format 'n:e' where n is normal responses and e is error responses");
+DEFINE_string(axi_resp_err_beat, "last", "Beats of a read burst that carry an injected slverr/decerr. last: last beat only. first: first beat only. all: every beat, decided on the first beat's address. addr: each beat whose own address is in the error list");
 DEFINE_bool(axi_err_after_test_start, false, "Keep axi errors disabled till test_start_label");
 
 template <typename T>
@@ -90,6 +91,48 @@ void axi::setup_error_lists() {
   slverr_list_.set_pattern(WRITE, FLAGS_axi_resp_slverr_pattern);
   decerr_list_.set_pattern(READ, FLAGS_axi_resp_decerr_pattern);
   decerr_list_.set_pattern(WRITE, FLAGS_axi_resp_decerr_pattern);
+
+  if (FLAGS_axi_resp_err_beat == "last") {
+    err_beat_ = err_beat_t::LAST;
+  } else if (FLAGS_axi_resp_err_beat == "first") {
+    err_beat_ = err_beat_t::FIRST;
+  } else if (FLAGS_axi_resp_err_beat == "all") {
+    err_beat_ = err_beat_t::ALL;
+  } else if (FLAGS_axi_resp_err_beat == "addr") {
+    err_beat_ = err_beat_t::ADDR;
+  } else {
+    cvm::log(cvm::ERROR, "[axi] unknown axi_resp_err_beat={}, expected last, first, all or addr\n", FLAGS_axi_resp_err_beat);
+  }
+}
+
+axi::resp_t axi::read_error_resp(addr_t addr, read_error_ranges& hit) {
+  if (!error_en_)
+    return RESP_OKAY;
+
+  auto note_range = [](std::vector<addr_t>& ranges, std::optional<uint64_t> start) {
+    if (start && std::find(ranges.begin(), ranges.end(), *start) == ranges.end())
+      ranges.push_back(*start);
+  };
+  note_range(hit.slverr, slverr_list_.range_start(addr));
+  note_range(hit.decerr, decerr_list_.range_start(addr));
+
+  resp_t resp = RESP_OKAY;
+  if (slverr_list_.check_inject_error(addr, READ)) {
+    resp = RESP_SLVERR;
+    num_slverr_resp_++;
+  }
+  if (decerr_list_.check_inject_error(addr, READ)) {
+    resp = RESP_DECERR;
+    num_decerr_resp_++;
+  }
+  return resp;
+}
+
+void axi::advance_read_error_counts(const read_error_ranges& hit) {
+  for (addr_t start : hit.slverr)
+    slverr_list_.incr_count(start, READ);
+  for (addr_t start : hit.decerr)
+    decerr_list_.incr_count(start, READ);
 }
 
 void axi::configure_error() {
@@ -309,6 +352,9 @@ cvm::messenger::task<void> axi::operator()() {
     // Single write response for all write transfers. Give DECERR priority over SLVERR.
     axi::resp_t write_resp = RESP_OKAY;
 
+    read_error_ranges read_error_hit;
+    axi::resp_t burst_read_error = RESP_OKAY;
+
     for (addr_t n = 1; n <= burst_len; n++) {
 
       addr_t lower_byte_lane = addr - addr / data_bus_bytes * data_bus_bytes;
@@ -421,27 +467,32 @@ cvm::messenger::task<void> axi::operator()() {
           // Error lists hold STEE-agnostic PAs; strip the STEE distinction bit(s) before lookup
           const addr_t err_addr = addr & ~FLAGS_pa_mask;
 
-          // Check and increment counters for error injection policies
-          bool inject_slverr = last && error_en_ && slverr_list_.check_inject_error(err_addr, READ);
-          bool inject_decerr = last && error_en_ && decerr_list_.check_inject_error(err_addr, READ);
-
-          // Always increment counters for addresses in error ranges (regardless of injection)
-          if (last && error_en_ && slverr_list_.find(err_addr)) {
-            auto count = slverr_list_.incr_count(err_addr, READ);
-            if (inject_slverr) {
-              read_resp = RESP_SLVERR;
-              cvm::log(cvm::HIGH, "[axi] slverr read resp addr={:#x} count={}\n", addr, count.value());
-              num_slverr_resp_++;
-            }
+          const bool first = n == 1;
+          axi::resp_t injected_resp = RESP_OKAY;
+          switch (err_beat_) {
+          case err_beat_t::LAST:
+            if (last)
+              injected_resp = read_error_resp(err_addr, read_error_hit);
+            break;
+          case err_beat_t::FIRST:
+            if (first)
+              injected_resp = read_error_resp(err_addr, read_error_hit);
+            break;
+          case err_beat_t::ALL:
+            if (first)
+              burst_read_error = read_error_resp(err_addr, read_error_hit);
+            injected_resp = burst_read_error;
+            break;
+          case err_beat_t::ADDR:
+            injected_resp = read_error_resp(err_addr, read_error_hit);
+            break;
           }
-          if (last && error_en_ && decerr_list_.find(err_addr)) {
-            auto count = decerr_list_.incr_count(err_addr, READ);
-            if (inject_decerr) {
-              read_resp = RESP_DECERR;
-              cvm::log(cvm::HIGH, "[axi] decerr read resp addr={:#x} count={}\n", addr, count.value());
-              num_decerr_resp_++;
-            }
+          if (injected_resp != RESP_OKAY) {
+            read_resp = injected_resp;
+            cvm::log(cvm::HIGH, "[axi] {} read resp addr={:#x} beat={}/{}\n", injected_resp == RESP_DECERR ? "decerr" : "slverr", addr, n, burst_len);
           }
+          if (last)
+            advance_read_error_counts(read_error_hit);
 
           // Drop response (artificial hang scenario)
           bool drop_resp = hang_list_.find(addr);
