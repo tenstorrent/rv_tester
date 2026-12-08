@@ -231,24 +231,10 @@ module rv_tester_fifo #(
 
 endmodule
 
-// RVBBL-10126: read-once gate for plusarg reads (cvm_plusargs::get_* and similar one-shot DPI
-// calls) in reset-gated testbench blocks. On ZeBu each such call is a blocking ZEMI-3 import that
-// stops the clock, so a read repeated on every clock of a long reset window costs seconds.
-//
-//   do_read = active && (!loaded || rearm),   loaded <= active   (posedge clk)
-//
-// The caller gates its reads with do_read, so they run on the first cycle of each `active` window
-// and again on any cycle inside the window where `rearm` is high; the values stay in the caller's
-// own int/bit registers. The DPI calls stay in the caller's always block (ZeBu wants the import in
-// the calling block and plusarg names as literal strings, and the testbench cannot hold strings or
-// associative arrays, so a central cache is not an option). Drive clk with the clock of that
-// always block, and active/rearm from the same clock domain. Usual hookups:
-//   - read while in reset, re-armed after rv_tester_init() reparsed the plusargs:
-//       .active(in_reset), .rearm(sys_reset[<this clock's index>])
-//   - read once, on the first cycle after reset release:
-//       .active(reset_n), .rearm(1'b0)
-// A copy with the same semantics lives in riscv_cluster rv-common/dv/tb/plusarg_read_once.sv
-// (module plusarg_read_once) for the riscv_cluster testbench blocks.
+// Read-once gate for plusarg DPI reads in reset-gated TB blocks (RVBBL-10126).
+//   do_read = active && (!loaded || rearm);  loaded <= active  (posedge clk)
+// Fires on the first cycle of each `active` window, and on `rearm` inside it.
+// Hookups: .active(in_reset), .rearm(sys_reset[<clk idx>])  or  .active(reset_n), .rearm(1'b0)
 module rv_tester_plusarg_read_once (
   input  logic clk,
   input  logic active,

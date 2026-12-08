@@ -122,8 +122,7 @@ module cosim
       input dut_reset,
       input rvt_reload_d2,
       input timeouts_rescaled,
-      // rv_tester_reset pulse (the cycle rv_tester_init() reparsed the plusargs), delayed by
-      // sys_reset[] into the tb_clk / clk domain. Re-arms the read-once plusarg latches below.
+      // rv_tester_reset pulse in the tb_clk / clk domain; re-arms the plusarg latches.
       input sys_reset_tb,
       input sys_reset_core,
       input logic [63:0] clocks,
@@ -268,7 +267,7 @@ module cosim
   longint unsigned psc_off_low  = '0;
   longint unsigned psc_off_high = '0;
   bit to_host;
-  bit eot_is_tohost;                             // latched is_eot_tohost(), see the read-once block below
+  bit eot_is_tohost;                             // latched is_eot_tohost()
   longint unsigned cosim_period='0;
   int unsigned PSC_period=0;
 
@@ -562,10 +561,7 @@ module cosim
 
   longint unsigned mb;
   int unsigned pls, mds, mcs, mm, dm_id, ax_id;
-  // RVBBL-10126: the reset branch used to reissue the 7 reads on every clk while reset was held
-  // (~20k blocking DPI round trips per reset on ZeBu). Read once on the first cycle of a reset
-  // window, and again on the rv_tester_reset pulse (plusargs reparsed by rv_tester_init(), which
-  // can land inside an already open reset window) and on rvt_reload_d2.
+  // Read plusargs once per reset window, re-armed on sys_reset / reload (RVBBL-10126).
   logic mmr_plusargs_read;
   rv_tester_plusarg_read_once u_mmr_plusargs_read_once (
     .clk     (clk),
@@ -836,10 +832,7 @@ end
   end
 
 
-  // RVBBL-10126: read once per reset window / rv_tester_reset pulse / reload instead of every
-  // tb_clk while reset is held (see u_mmr_plusargs_read_once). Shared by the two tb_clk reset
-  // blocks below (same clock, same window). is_eot_tohost() only reads FLAGS_eot, so it is latched
-  // with the plusargs; eot_addr and terminate are still applied every cycle.
+  // Shared by the two tb_clk blocks below; is_eot_tohost() is latched with the plusargs (RVBBL-10126).
   logic tb_plusargs_read;
   rv_tester_plusarg_read_once u_tb_plusargs_read_once (
     .clk     (tb_clk),
@@ -1686,9 +1679,7 @@ end
     end
   end
 
-  // RVBBL-10126: read once per reset window / rv_tester_reset pulse / reload (tb_plusargs_read,
-  // see u_tb_plusargs_read_once). max_cycle, max_instr and num_harts are rewritten by the C++
-  // configure step of rv_tester_init(), which is why the sys_reset_tb re-read is required.
+  // Re-read on sys_reset_tb: rv_tester_init() rewrites max_cycle, max_instr and num_harts.
   always @(posedge tb_clk) begin
     if (tb_plusargs_read) begin
       /* verilator lint_off BLKSEQ */
