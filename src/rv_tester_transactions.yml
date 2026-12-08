@@ -386,6 +386,8 @@ cosim:
                 width: 1
             cbo:
                 width: 1
+            error:
+                width: 1
             attr:
                 width: 32
             v_ext:

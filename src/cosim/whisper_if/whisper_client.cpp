@@ -155,8 +155,8 @@ void whisperClient<URV>::configure() {
   cvm::registry::messenger.procedure<whisperMcmVecReadRPC>(loc_, [this](int hart, uint64_t time, uint64_t instrTag, uint64_t addr, unsigned size, std::vector<uint64_t> value, unsigned elemIx, unsigned field, bool cache, bool& valid) { return this->whisperMcmVecRead(hart, time, instrTag, addr, size, value, elemIx, field, cache, valid); });
   cvm::registry::messenger.procedure<whisperMcmVecInsertRPC>(loc_, [this](int hart, uint64_t time, uint64_t instrTag, uint64_t addr, unsigned size, std::vector<uint64_t> value, unsigned elemIx, unsigned field, bool& valid) { return this->whisperMcmVecInsert(hart, time, instrTag, addr, size, value, elemIx, field, valid); });
   cvm::registry::messenger.procedure<whisperMcmInsertRPC>(loc_, [this](int hart, uint64_t time, uint64_t instrTag, uint64_t addr, unsigned size, uint64_t value, unsigned elemIx, unsigned field, bool& valid) { return this->whisperMcmInsert(hart, time, instrTag, addr, size, value, elemIx, field, valid); });
-  cvm::registry::messenger.procedure<whisperMcmVecBypassRPC>(loc_, [this](int hart, uint64_t time, uint64_t instrTag, uint64_t addr, unsigned size, std::vector<uint64_t> value, unsigned elemIx, unsigned field, bool cache, bool& valid) { return this->whisperMcmVecBypass(hart, time, instrTag, addr, size, value, elemIx, field, cache, valid); });
-  cvm::registry::messenger.procedure<whisperMcmBypassRPC>(loc_, [this](int hart, uint64_t time, uint64_t instrTag, uint64_t addr, unsigned size, uint64_t value, unsigned elemIx, unsigned field, bool cache, bool& valid) { return this->whisperMcmBypass(hart, time, instrTag, addr, size, value, elemIx, field, cache, valid); });
+  cvm::registry::messenger.procedure<whisperMcmVecBypassRPC>(loc_, [this](int hart, uint64_t time, uint64_t instrTag, uint64_t addr, unsigned size, std::vector<uint64_t> value, unsigned elemIx, unsigned field, bool cache, bool skipMem, bool& valid) { return this->whisperMcmVecBypass(hart, time, instrTag, addr, size, value, elemIx, field, cache, skipMem, valid); });
+  cvm::registry::messenger.procedure<whisperMcmBypassRPC>(loc_, [this](int hart, uint64_t time, uint64_t instrTag, uint64_t addr, unsigned size, uint64_t value, unsigned elemIx, unsigned field, bool cache, bool skipMem, bool& valid) { return this->whisperMcmBypass(hart, time, instrTag, addr, size, value, elemIx, field, cache, skipMem, valid); });
   cvm::registry::messenger.procedure<whisperMcmWriteRPC>(loc_, [this](int hart, uint64_t time, uint64_t addr, unsigned size, svOpenArrayHandle handle, uint64_t mask, bool error, bool& valid) { return this->whisperMcmWrite(hart, time, addr, size, handle, mask, error, valid); });
   cvm::registry::messenger.procedure<whisperMcmIFetchRPC>(loc_, [this](int hart, uint64_t time, uint64_t addr, bool& valid) { return this->whisperMcmIFetch(hart, time, addr, valid); });
   cvm::registry::messenger.procedure<whisperMcmIEvictRPC>(loc_, [this](int hart, uint64_t time, uint64_t addr, bool& valid) { return this->whisperMcmIEvict(hart, time, addr, valid); });
@@ -895,9 +895,10 @@ bool whisperClient<URV>::whisperMcmInsert(int hart, uint64_t time, uint64_t inst
 
 template <typename URV>
 bool whisperClient<URV>::whisperMcmVecBypass(int hart, uint64_t time, uint64_t instrTag, uint64_t addr,
-                                             unsigned size, std::vector<uint64_t> value, unsigned elemIx, unsigned field, bool cache, bool& valid) {
+                                             unsigned size, std::vector<uint64_t> value, unsigned elemIx, unsigned field, bool cache, bool skipMem, bool& valid) {
   WhisperFlags wflags;
   wflags.bits.cache = cache;
+  wflags.bits.skipMem = skipMem;
   req.flags = wflags.value;
   req.hart = hart;
   req.type = WhisperMessageType::McmBypass;
@@ -915,7 +916,7 @@ bool whisperClient<URV>::whisperMcmVecBypass(int hart, uint64_t time, uint64_t i
       uint8_t byte = byte_value[i];
       u64 = (u64 << 8) | byte;
     }
-    return whisperMcmBypass(hart, time, instrTag, (addr & ~FLAGS_pa_mask), size, value[0], elemIx, field, cache, valid);
+    return whisperMcmBypass(hart, time, instrTag, (addr & ~FLAGS_pa_mask), size, value[0], elemIx, field, cache, skipMem, valid);
   }
 
   for (unsigned i = 0; i < size; ++i) {
@@ -932,9 +933,10 @@ bool whisperClient<URV>::whisperMcmVecBypass(int hart, uint64_t time, uint64_t i
 
 template <typename URV>
 bool whisperClient<URV>::whisperMcmBypass(int hart, uint64_t time, uint64_t instrTag, uint64_t addr,
-                                          unsigned size, uint64_t value, unsigned elemIx, unsigned field, bool cache, bool& valid) {
+                                          unsigned size, uint64_t value, unsigned elemIx, unsigned field, bool cache, bool skipMem, bool& valid) {
   WhisperFlags wflags;
   wflags.bits.cache = cache;
+  wflags.bits.skipMem = skipMem;
   req.flags = wflags.value;
   req.hart = hart;
   req.type = WhisperMessageType::McmBypass;

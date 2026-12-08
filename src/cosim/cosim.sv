@@ -1336,6 +1336,7 @@ end
     assign m_mcmi_bypasss[n].data.amo_op = mcmi_bypass[n].amo_op;
     assign m_mcmi_bypasss[n].data.amo_cas_fail = mcmi_bypass[n].amo_cas_fail;
     assign m_mcmi_bypasss[n].data.attr = mcmi_bypass[n].attr;
+    assign m_mcmi_bypasss[n].data.error = mcmi_bypass[n].error;
     //-------------------------------------------------------------------------------------------
     // End-Of-Test logic:  memory write to designated address
     //    - will cause a save-state event (force-steps=1 if NO instrs being retired currently
