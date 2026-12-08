@@ -1346,6 +1346,12 @@ whisperClient<URV>::overrideWhisperJson(bool standalone) {
   if (FLAGS_whisper_vmvr_ignore_vill)
     j["vector"]["vmvr_ignore_vill"] = true;
 
+  // Arch coverage samples PMA/PMP coverpoints from the per-instruction PMA/PMP trace
+  if (FLAGS_cov) {
+    j["trace_pma"] = true;
+    j["trace_pmp"] = true;
+  }
+
   if (FLAGS_derr_interrupt_num_override && (FLAGS_derr_interrupt_num_override != FLAGS_derr_interrupt_num_default)) {
     if (j.contains("csr") and j["csr"].contains("mie") and j["csr"]["mie"].contains("mask")) {
       auto data = ((std::stoull(std::string(j["csr"]["mie"]["mask"]), nullptr, 0)) | (1ull << FLAGS_derr_interrupt_num_override)) & ~(1ull << FLAGS_derr_interrupt_num_default);
