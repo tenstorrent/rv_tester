@@ -4,6 +4,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 
 // Getters (read from plusargs / device address map)
 uint64_t device_address_map_mmr_base_addr();
@@ -32,6 +33,17 @@ uint64_t generate_device_addr(uint32_t device_id, uint32_t cluster_id, uint32_t 
 // IMSIC base addresses
 uint64_t generate_imsic_m_addr(uint32_t cluster_id, uint32_t core_id);
 uint64_t generate_imsic_s_addr(uint32_t cluster_id, uint32_t core_id);
+
+struct imsic_file_target_t {
+  uint32_t core_id;
+  bool machine;
+};
+
+// True when the IMSIC plusargs describe a layout that decode_imsic_addr can resolve.
+bool imsic_layout_valid();
+
+// Inverse of generate_imsic_{m,s}_addr for cluster 0. Bits in ignored_addr_bits are cleared before the decode.
+std::optional<imsic_file_target_t> decode_imsic_addr(uint64_t addr, uint64_t ignored_addr_bits);
 
 // MMR base addresses
 uint64_t generate_cr_device_addr(uint32_t cluster_id, uint32_t core_id = 0); // Default core_id is 0

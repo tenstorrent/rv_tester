@@ -68,6 +68,41 @@ uint64_t generate_imsic_s_addr(uint32_t cluster_id, uint32_t core_id) {
   return generate_device_addr(core_id, cluster_id, FLAGS_imsic_s);
 }
 
+// A zero cluster start bit is the unconfigured default. Equal start bits are a
+// single-core layout with no core field. A privilege field below the cluster
+// field overlaps the core or in-file offset bits, which makes an address
+// ambiguous between files. Identical M and S privilege values make the two
+// files indistinguishable.
+bool imsic_layout_valid() {
+  const uint32_t core_id_start_bit = FLAGS_imsic_core_id_start_bit;
+  const uint32_t cluster_id_start_bit = FLAGS_imsic_cluster_id_start_bit;
+  return cluster_id_start_bit != 0 && cluster_id_start_bit >= core_id_start_bit &&
+         cluster_id_start_bit < 64 && FLAGS_priv_level_start_bit >= cluster_id_start_bit &&
+         FLAGS_imsic_m != FLAGS_imsic_s;
+}
+
+// The decode is a window test rather than a privilege-level test: the
+// privilege-level plusargs default to 0, which would classify every address
+// as IMSIC where the layout is not configured. A valid layout keeps the two
+// windows disjoint.
+std::optional<imsic_file_target_t> decode_imsic_addr(uint64_t addr, uint64_t ignored_addr_bits) {
+  if (!imsic_layout_valid())
+    return std::nullopt;
+
+  const uint32_t core_id_start_bit = FLAGS_imsic_core_id_start_bit;
+  const uint32_t cluster_id_start_bit = FLAGS_imsic_cluster_id_start_bit;
+  addr &= ~ignored_addr_bits;
+  const uint64_t window_span = uint64_t{1} << cluster_id_start_bit;
+  const uint64_t core_id_mask = (uint64_t{1} << (cluster_id_start_bit - core_id_start_bit)) - 1;
+
+  for (const bool machine : {true, false}) {
+    const uint64_t file_base = machine ? generate_imsic_m_addr(0, 0) : generate_imsic_s_addr(0, 0);
+    if (addr >= file_base && addr - file_base < window_span)
+      return imsic_file_target_t{static_cast<uint32_t>(((addr - file_base) >> core_id_start_bit) & core_id_mask), machine};
+  }
+  return std::nullopt;
+}
+
 // --- MMR Base Addresses ---
 
 uint64_t generate_cr_device_addr(uint32_t cluster_id, uint32_t core_id) {
