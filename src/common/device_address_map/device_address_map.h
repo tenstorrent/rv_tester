@@ -39,6 +39,9 @@ struct imsic_file_target_t {
   bool machine;
 };
 
+// True when the IMSIC plusargs describe a layout that decode_imsic_addr can resolve.
+bool imsic_layout_valid();
+
 // Inverse of generate_imsic_{m,s}_addr for cluster 0. Bits in ignored_addr_bits are cleared before the decode.
 std::optional<imsic_file_target_t> decode_imsic_addr(uint64_t addr, uint64_t ignored_addr_bits);
 

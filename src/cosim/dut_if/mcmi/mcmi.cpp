@@ -47,6 +47,11 @@ void mcmi::configure() {
       bridge::error_loc>(loc_);
 
   connect<rv_tester::terminate_called_mem_checks>(cvm::topology::get_from_type("PLATFORM", 0));
+
+  // Reported once: an unusable layout otherwise disables the bracket without any trace.
+  if (id_ == 0)
+    cvm::log(cvm::MEDIUM, "[mcmi] IMSIC bypass bracketing {}\n",
+             imsic_layout_valid() ? "active" : "inactive: the address map has no usable IMSIC layout");
 }
 
 mcmi::~mcmi() {
@@ -348,7 +353,7 @@ cvm::topology::loc_t mcmi::imsic_bypass_destination(const imsic_file_target_t& t
 }
 
 void mcmi::issue_bypass(hart_id_t hart, mem_t& m) {
-  const auto target = decode_imsic_addr(m.pa, (uint64_t{1} << 55) | FLAGS_pa_mask);
+  const auto target = decode_imsic_addr(m.pa, FLAGS_pa_mask);
   if (!target) {
     bridge_->process_dut_mcm_bypass(hart, m, bypass_pokes_cache(m));
     return;

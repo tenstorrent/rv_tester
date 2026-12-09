@@ -31,6 +31,6 @@ Responsibilities:
 - Reconstruct split / non-consecutive accesses from a byte mask (`process_split_memory_accesses`, `process_memory_access`) so vector and masked accesses map back to contiguous ranges.
 - Model atomics: `process_amo()` / `amo_modify_write_data()` / `amo_arithmetic()` compute the expected AMO result, and `sc_failed()` tracks store-conditional success/failure.
 - Track in-flight ifetch requests, AMO writes, and SC results/bypasses, and coordinate NCIO fetch transitions with the RVFI stream.
-- Bracket an MCM bypass whose address decodes to an IMSIC interrupt file with a pre and post signal to that file's hart, so the destination bridge can observe its own `mip` across the poke. A bypass to any other address is unchanged.
+- Bracket a store bypass whose address decodes to an IMSIC interrupt file with a capture and an evaluate signal to that file's hart, so the destination bridge can observe its own `mip` across the poke. A bypass to any other address is unchanged.
 
 Files: `mcmi.h`, `mcmi.cpp`.

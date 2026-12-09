@@ -6,6 +6,7 @@
 #include <string>
 #include <chrono>
 #include <algorithm>
+#include <array>
 #include <iomanip>
 #include <vector>
 #include <map>
@@ -210,6 +211,7 @@ private:
   void process_imsic_msi(hart_id_t hart, const mem_t& m);
   void release_imsic_bypass_hold(const mem_t& m);
   void release_imsic_bypass_hold_on_take(uint64_t cycle, uint64_t cause);
+  std::string imsic_bypass_hold_age(size_t cause, uint64_t cycle) const;
   void poke_non_standard_interrupt(hart_id_t hart, uint64_t cycle, std::bitset<64> non_std_mip_bits, bool intr_during_ucode);
   bool check_and_defer_interrupt(hart_id_t hart, uint64_t time, std::bitset<64> mip, bool intr_during_ucode = false);
   void check_interrupt(hart_id_t hart, uint64_t cycle, bool& taken, uint64_t& cause, bool& virt_mode);
@@ -479,6 +481,12 @@ private:
   std::bitset<64> imsic_bypass_held_mip_ = 0;
   std::bitset<64> imsic_bypass_mip_before_ = 0;
   bool imsic_bypass_seip_before_ = false;
+  struct imsic_bypass_hold_origin_t {
+    uint64_t cycle = 0;
+    uint64_t retire = 0;
+  };
+  std::array<imsic_bypass_hold_origin_t, 64> imsic_bypass_hold_origin_{};
+  uint64_t retire_count_ = 0;
   uint64_t imsic_bypass_bracket_count_ = 0;
   uint64_t imsic_bypass_hold_armed_count_ = 0;
   uint64_t imsic_bypass_hold_msi_release_count_ = 0;

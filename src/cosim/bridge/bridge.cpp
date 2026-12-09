@@ -1235,6 +1235,7 @@ void bridge::pre_step_nmi_check(hart_id_t hart, const rv_instr_t& d, whisper_sta
 }
 
 void bridge::pre_step_interrupt_process(hart_id_t hart, const rv_instr_t& d) {
+  ++retire_count_;
   // Set mip ages for resynch cases
   if (prev_hw_mip_ != hw_mip_)
     hw_mip_age_ = 0;
@@ -3232,6 +3233,10 @@ void bridge::process_imsic_bypass_bracket(hart_id_t hart, const imsic_bypass_bra
   // Armed from the observed rise: a write the device ignores raises nothing and
   // is followed by no MSI to release it.
   const std::bitset<64> raised = e_mip_ & ~tmp_mip_prev_;
+  for (size_t cause = 0; cause < raised.size(); ++cause) {
+    if (raised.test(cause) && !imsic_bypass_held_mip_.test(cause))
+      imsic_bypass_hold_origin_[cause] = {bracket.cycle, retire_count_};
+  }
   imsic_bypass_held_mip_ |= raised;
   imsic_bypass_hold_armed_count_ += raised.count();
   if (raised.any())
@@ -3254,7 +3259,7 @@ void bridge::release_imsic_bypass_hold(const mem_t& m) {
 
   const std::bitset<64> m_file_causes = std::bitset<64>{}.set(MEI);
   const std::bitset<64> s_file_causes = std::bitset<64>{}.set(SEI).set(VSEI).set(SGEI);
-  const auto target = decode_imsic_addr(m.pa, (uint64_t{1} << 55) | FLAGS_pa_mask);
+  const auto target = decode_imsic_addr(m.pa, FLAGS_pa_mask);
   std::bitset<64> file_causes = m_file_causes | s_file_causes;
   if (target)
     file_causes = target->machine ? m_file_causes : s_file_causes;
@@ -3269,7 +3274,15 @@ void bridge::release_imsic_bypass_hold(const mem_t& m) {
   mip_changed_since_last_step_ |= released;
   if (m.intr_during_ucode)
     intr_during_ucode_ |= released;
-  bridge_log(cvm::MEDIUM, "<{}> IMSIC MSI: releasing held {:#x}\n", m.cycle, released.to_ullong());
+  for (size_t cause = 0; cause < released.size(); ++cause) {
+    if (released.test(cause))
+      bridge_log(cvm::MEDIUM, "<{}> IMSIC MSI: releasing held {} after {}\n", m.cycle, intr_name(cause), imsic_bypass_hold_age(cause, m.cycle));
+  }
+}
+
+std::string bridge::imsic_bypass_hold_age(size_t cause, uint64_t cycle) const {
+  const auto& origin = imsic_bypass_hold_origin_[cause];
+  return fmt::format("{} cycles, {} retires", static_cast<int64_t>(cycle) - static_cast<int64_t>(origin.cycle), retire_count_ - origin.retire);
 }
 
 // Reached with a cause still held only when the MSI arrived ahead of the
@@ -3279,7 +3292,7 @@ void bridge::release_imsic_bypass_hold_on_take(uint64_t cycle, uint64_t cause) {
     return;
   imsic_bypass_held_mip_.reset(cause);
   ++imsic_bypass_hold_taken_release_count_;
-  bridge_log(cvm::MEDIUM, "<{}> IMSIC bypass: held {} released because the DUT took it, not by MSI delivery\n", cycle, intr_name(cause));
+  bridge_log(cvm::MEDIUM, "<{}> IMSIC bypass: held {} released because the DUT took it, not by MSI delivery, after {}\n", cycle, intr_name(cause), imsic_bypass_hold_age(cause, cycle));
 }
 
 void bridge::process_imsic_msi(hart_id_t hart, const mem_t& m) {
@@ -3908,6 +3921,11 @@ void bridge::report_metrics() {
   print(cvm::MEDIUM, "IMSIC bypass summary: brackets={} holds_armed={} released_by_msi={} released_by_take={} residual_held={:#x}\n",
         imsic_bypass_bracket_count_, imsic_bypass_hold_armed_count_, imsic_bypass_hold_msi_release_count_,
         imsic_bypass_hold_taken_release_count_, imsic_bypass_held_mip_.to_ullong());
+  for (size_t cause = 0; cause < imsic_bypass_held_mip_.size(); ++cause) {
+    if (imsic_bypass_held_mip_.test(cause))
+      print(cvm::MEDIUM, "IMSIC bypass residual hold: {} armed at cycle {}, {} retires before termination\n", intr_name(cause),
+            imsic_bypass_hold_origin_[cause].cycle, retire_count_ - imsic_bypass_hold_origin_[cause].retire);
+  }
   if (!cvm::registry::messenger.call<whisperClient<uint64_t>::whisperConnectedRPC>(cvm::topology::get_from_hierarchy("TOP.PLATFORM.WHISPER_CLIENT", 0)))
     return;
 
