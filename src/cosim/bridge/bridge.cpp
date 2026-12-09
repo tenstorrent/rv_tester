@@ -3209,7 +3209,7 @@ void bridge::process_dut_imsic_msi(hart_id_t hart, mem_t& m) {
 }
 
 void bridge::process_imsic_bypass_bracket(hart_id_t hart, const imsic_bypass_bracket& bracket) {
-  if (bracket.phase == imsic_bypass_bracket::phase_e::pre) {
+  if (bracket.phase == imsic_bypass_bracket::phase_e::capture) {
     peek_seip(hart, bracket.cycle, imsic_bypass_seip_before_);
     peek_mip(hart, bracket.cycle, imsic_bypass_mip_before_);
     return;

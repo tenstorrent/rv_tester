@@ -38,8 +38,11 @@ public:
   struct error_loc {};
   // Raised at the destination hart's location around an MCM bypass to its IMSIC file.
   struct imsic_bypass_bracket {
-    enum class phase_e { pre, post };
-    phase_e phase = phase_e::pre;
+    enum class phase_e {
+      capture,
+      evaluate,
+    };
+    phase_e phase = phase_e::capture;
     uint64_t cycle = 0;
   };
 

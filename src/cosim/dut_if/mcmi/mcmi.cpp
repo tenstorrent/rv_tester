@@ -369,9 +369,9 @@ void mcmi::issue_bypass(hart_id_t hart, mem_t& m) {
            m.cycle, m.pa, target->core_id, target->machine ? "M" : "S");
   // The destination bridge snapshots its interrupt state around the poke, so
   // the bracket relies on the immediate dispatch of messenger.signal.
-  cvm::registry::messenger.signal(destination, bridge::imsic_bypass_bracket{bridge::imsic_bypass_bracket::phase_e::pre, m.cycle});
+  cvm::registry::messenger.signal(destination, bridge::imsic_bypass_bracket{bridge::imsic_bypass_bracket::phase_e::capture, m.cycle});
   bridge_->process_dut_mcm_bypass(hart, m, bypass_pokes_cache(m));
-  cvm::registry::messenger.signal(destination, bridge::imsic_bypass_bracket{bridge::imsic_bypass_bracket::phase_e::post, m.cycle});
+  cvm::registry::messenger.signal(destination, bridge::imsic_bypass_bracket{bridge::imsic_bypass_bracket::phase_e::evaluate, m.cycle});
 }
 
 void mcmi::process(const rv_tester_transactions::cosim::m_mcmi_bypass<>& m_mcmi_bypass) {
