@@ -36,6 +36,12 @@ private:
 
 public:
   struct error_loc {};
+  // Raised at the destination hart's location around an MCM bypass to its IMSIC file.
+  struct imsic_bypass_bracket {
+    enum class phase_e { pre, post };
+    phase_e phase = phase_e::pre;
+    uint64_t cycle = 0;
+  };
 
   bridge(int num_harts, int xlen, int vlen, cvm::topology::loc_t loc, unsigned id);
   ~bridge();
@@ -79,6 +85,7 @@ public:
   virtual void process_dut_timer(hart_id_t hart, rv_intr_t& i) override;
   virtual void process_dut_mtip(hart_id_t hart, uint64_t cycle, bool mtip, bool intr_during_ucode) override;
   virtual void process_dut_imsic_msi(hart_id_t hart, mem_t& m) override;
+  void process_imsic_bypass_bracket(hart_id_t hart, const imsic_bypass_bracket& bracket);
 
   // Debug mode
   virtual void enter_debug_mode(rv_debug_t& d) override;
@@ -198,6 +205,8 @@ private:
 
   std::string to_string(rv_intr_t& i);
   void process_imsic_msi(hart_id_t hart, const mem_t& m);
+  void release_imsic_bypass_hold(const mem_t& m);
+  void release_imsic_bypass_hold_on_take(uint64_t cycle, uint64_t cause);
   void poke_non_standard_interrupt(hart_id_t hart, uint64_t cycle, std::bitset<64> non_std_mip_bits, bool intr_during_ucode);
   bool check_and_defer_interrupt(hart_id_t hart, uint64_t time, std::bitset<64> mip, bool intr_during_ucode = false);
   void check_interrupt(hart_id_t hart, uint64_t cycle, bool& taken, uint64_t& cause, bool& virt_mode);
@@ -462,6 +471,15 @@ private:
   bool iss_insn_recorded_ = false; // set by update_whisper_state, valid only for the retire in flight
 
   std::bitset<64> intr_during_ucode_ = 0;
+  // External causes raised in Whisper by an IMSIC bypass at fabric Comp, held
+  // deferred until the DUT receives the MSI or takes the cause.
+  std::bitset<64> imsic_bypass_held_mip_ = 0;
+  std::bitset<64> imsic_bypass_mip_before_ = 0;
+  bool imsic_bypass_seip_before_ = false;
+  uint64_t imsic_bypass_bracket_count_ = 0;
+  uint64_t imsic_bypass_hold_armed_count_ = 0;
+  uint64_t imsic_bypass_hold_msi_release_count_ = 0;
+  uint64_t imsic_bypass_hold_taken_release_count_ = 0;
   std::bitset<64> trap_restored_mip_ = 0;
   bool trap_restore_at_patch_exit_ = false;
   rv_intr_t timer_state_{};

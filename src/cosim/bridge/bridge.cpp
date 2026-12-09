@@ -1270,6 +1270,7 @@ void bridge::pre_step_interrupt_process(hart_id_t hart, const rv_instr_t& d) {
   if (d.intr) {
     uint64_t dut_intr_bit = d.icause + (d.virt_mode ? 1 : 0);
     intr_during_ucode_.reset(dut_intr_bit);
+    release_imsic_bypass_hold_on_take(d.cycle, dut_intr_bit);
     std::bitset<64> keep_deferred = intr_during_ucode_ | mip_changed_since_last_step_;
     keep_deferred.reset(dut_intr_bit);
     mip_changed_since_last_step_.reset();
@@ -1389,6 +1390,7 @@ void bridge::pre_step_patch_exit_trap_select(hart_id_t hart, const rv_instr_t& d
   } else {
     uint64_t intr_bit = check_intr_at_patch_cause_ + (check_intr_at_patch_virt_ ? 1 : 0);
     defer_mip &= ~(uint64_t{1} << intr_bit);
+    release_imsic_bypass_hold_on_take(d.cycle, intr_bit);
   }
 
   bridge_log(cvm::MEDIUM, "<{}> Patch exit: Whisper step must take the DUT entry trap (nmi={} ncause={} intr={} icause={} virt={}) defer_mip={:#x} defer_nmi={:#x}\n",
@@ -3200,7 +3202,82 @@ void bridge::poke_non_standard_interrupt(hart_id_t hart, uint64_t cycle, std::bi
 
 void bridge::process_dut_imsic_msi(hart_id_t hart, mem_t& m) {
   msi_.push_back(m);
+  release_imsic_bypass_hold(m);
   process_imsic_msi(hart, m);
+}
+
+void bridge::process_imsic_bypass_bracket(hart_id_t hart, const imsic_bypass_bracket& bracket) {
+  if (bracket.phase == imsic_bypass_bracket::phase_e::pre) {
+    peek_seip(hart, bracket.cycle, imsic_bypass_seip_before_);
+    peek_mip(hart, bracket.cycle, imsic_bypass_mip_before_);
+    return;
+  }
+
+  ++imsic_bypass_bracket_count_;
+  std::bitset<64> w_mip;
+  bool w_seip;
+  peek_mip(hart, bracket.cycle, w_mip);
+  peek_seip(hart, bracket.cycle, w_seip);
+  check_mip_change(imsic_bypass_mip_before_, w_mip, imsic_bypass_seip_before_, w_seip, true);
+  e_mip_ = (w_mip[MEI] << MEI) | ((w_mip[SEI] | w_seip) << SEI) | (w_mip[VSEI] << VSEI) | (w_mip[SGEI] << SGEI);
+  bridge_log(cvm::MEDIUM, "<{}> IMSIC bypass: mip[MEI]={} mip[SEI]={} seip={}\n", bracket.cycle, w_mip[MEI], w_mip[SEI], w_seip);
+
+  mip_ |= e_mip_;
+  tmp_mip_prev_ = imsic_bypass_mip_before_;
+  tmp_mip_prev_ |= (uint64_t{imsic_bypass_seip_before_} << SEI);
+  tmp_mip_latest_ = (tmp_mip_prev_ | e_mip_);
+
+  // Armed from the observed rise: a write the device ignores raises nothing and
+  // is followed by no MSI to release it.
+  const std::bitset<64> raised = e_mip_ & ~tmp_mip_prev_;
+  imsic_bypass_held_mip_ |= raised;
+  imsic_bypass_hold_armed_count_ += raised.count();
+  if (raised.any())
+    bridge_log(cvm::MEDIUM, "<{}> IMSIC bypass: holding {:#x} until MSI delivery\n", bracket.cycle, raised.to_ullong());
+
+  const bool changed = (imsic_bypass_seip_before_ != w_seip) || (imsic_bypass_mip_before_.to_ullong() != w_mip.to_ullong());
+  const bool deferred = changed && check_and_defer_interrupt(hart, bracket.cycle, mip_, false);
+  // A held cause is deferred even while Whisper cannot take it yet, so a later
+  // enable does not let Whisper lead the DUT.
+  if (raised.any() && !deferred) {
+    uint64_t w_defer_mip = 0;
+    peek_deferred_interrupts(hart, w_defer_mip);
+    defer_interrupt(hart, bracket.cycle, w_defer_mip);
+  }
+}
+
+void bridge::release_imsic_bypass_hold(const mem_t& m) {
+  if (imsic_bypass_held_mip_.none())
+    return;
+
+  const std::bitset<64> m_file_causes = std::bitset<64>{}.set(MEI);
+  const std::bitset<64> s_file_causes = std::bitset<64>{}.set(SEI).set(VSEI).set(SGEI);
+  const auto target = decode_imsic_addr(m.pa, (uint64_t{1} << 55) | FLAGS_pa_mask);
+  std::bitset<64> file_causes = m_file_causes | s_file_causes;
+  if (target)
+    file_causes = target->machine ? m_file_causes : s_file_causes;
+
+  const std::bitset<64> released = imsic_bypass_held_mip_ & file_causes;
+  if (released.none())
+    return;
+  imsic_bypass_held_mip_ &= ~released;
+  imsic_bypass_hold_msi_release_count_ += released.count();
+  // The DUT observes the cause at MSI delivery, so the release is recorded as a
+  // change at this point and the per-step rules hold it from here.
+  mip_changed_since_last_step_ |= released;
+  if (m.intr_during_ucode)
+    intr_during_ucode_ |= released;
+  bridge_log(cvm::MEDIUM, "<{}> IMSIC MSI: releasing held {:#x}\n", m.cycle, released.to_ullong());
+}
+
+// Reached with a cause still held only when the MSI arrived ahead of the
+// issuer's Comp bypass, so the MSI release did not run for it.
+void bridge::release_imsic_bypass_hold_on_take(uint64_t cycle, uint64_t cause) {
+  if (cause >= 64 || !imsic_bypass_held_mip_.test(cause))
+    return;
+  imsic_bypass_held_mip_.reset(cause);
+  ++imsic_bypass_hold_taken_release_count_;
+  bridge_log(cvm::MEDIUM, "<{}> IMSIC bypass: held {} released because the DUT took it, not by MSI delivery\n", cycle, intr_name(cause));
 }
 
 void bridge::process_imsic_msi(hart_id_t hart, const mem_t& m) {
@@ -3306,6 +3383,9 @@ bool bridge::check_and_defer_interrupt(hart_id_t hart, uint64_t time, std::bitse
 }
 
 void bridge::defer_interrupt(hart_id_t hart, uint64_t cycle, uint64_t mip) {
+  // Applied here rather than at each caller: several callers replace the whole
+  // mask, including the post-step reset after a partial deferral.
+  mip |= imsic_bypass_held_mip_.to_ullong();
   bridge_log(cvm::MEDIUM, "<{}> Defer interrupt: mip={:#x}\n", cycle, mip);
 
   bool valid;
@@ -3821,6 +3901,11 @@ void bridge::report_metrics() {
   if (metrics_reported_)
     return;
   metrics_reported_ = true;
+  // A test can end between the Comp and the MSI, so a residual hold is reported
+  // without an error.
+  print(cvm::MEDIUM, "IMSIC bypass summary: brackets={} holds_armed={} released_by_msi={} released_by_take={} residual_held={:#x}\n",
+        imsic_bypass_bracket_count_, imsic_bypass_hold_armed_count_, imsic_bypass_hold_msi_release_count_,
+        imsic_bypass_hold_taken_release_count_, imsic_bypass_held_mip_.to_ullong());
   if (!cvm::registry::messenger.call<whisperClient<uint64_t>::whisperConnectedRPC>(cvm::topology::get_from_hierarchy("TOP.PLATFORM.WHISPER_CLIENT", 0)))
     return;
 

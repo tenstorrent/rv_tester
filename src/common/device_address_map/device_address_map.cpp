@@ -68,6 +68,31 @@ uint64_t generate_imsic_s_addr(uint32_t cluster_id, uint32_t core_id) {
   return generate_device_addr(core_id, cluster_id, FLAGS_imsic_s);
 }
 
+// The decode is a window test rather than a privilege-level test: the
+// privilege-level plusargs default to 0, which would classify every address
+// as IMSIC where the layout is not configured.
+std::optional<imsic_file_target_t> decode_imsic_addr(uint64_t addr, uint64_t ignored_addr_bits) {
+  const uint32_t core_id_start_bit = FLAGS_imsic_core_id_start_bit;
+  const uint32_t cluster_id_start_bit = FLAGS_imsic_cluster_id_start_bit;
+  if (cluster_id_start_bit <= core_id_start_bit || cluster_id_start_bit >= 64)
+    return std::nullopt;
+
+  addr &= ~ignored_addr_bits;
+  const uint64_t window_span = uint64_t{1} << cluster_id_start_bit;
+  const uint64_t m_file_base = generate_imsic_m_addr(0, 0);
+  const uint64_t s_file_base = generate_imsic_s_addr(0, 0);
+  bool machine;
+  if (addr >= m_file_base && addr - m_file_base < window_span)
+    machine = true;
+  else if (addr >= s_file_base && addr - s_file_base < window_span)
+    machine = false;
+  else
+    return std::nullopt;
+
+  const uint64_t core_id_mask = (uint64_t{1} << (cluster_id_start_bit - core_id_start_bit)) - 1;
+  return imsic_file_target_t{static_cast<uint32_t>((addr >> core_id_start_bit) & core_id_mask), machine};
+}
+
 // --- MMR Base Addresses ---
 
 uint64_t generate_cr_device_addr(uint32_t cluster_id, uint32_t core_id) {

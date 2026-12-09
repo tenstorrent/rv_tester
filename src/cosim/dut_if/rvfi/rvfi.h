@@ -62,6 +62,7 @@ private:
 
   void process(const rv_tester::terminate_called_mem_checks&);
   void process(const bridge::error_loc&);
+  void process(const bridge::imsic_bypass_bracket& bracket);
 
   void process_ncio_fetches(const rv_instr_t& instr);
   bool sc_failed(mem_t& write);

@@ -338,6 +338,42 @@ bool mcmi::bypass_pokes_cache(const mem_t& m) {
   return m.attr == 0x1000;
 }
 
+// The IMSIC core field is the logical hart, which is the cosim instance index
+// in the cluster testbench. Any other mapping yields null and no bracket.
+cvm::topology::loc_t mcmi::imsic_bypass_destination(const imsic_file_target_t& target) const {
+  const uint32_t nharts = cvm::topology::attr(cvm::topology::get_from_type("PLATFORM", 0), "NHARTS").second;
+  if (target.core_id >= nharts)
+    return cvm::topology::null;
+  return cvm::topology::get_from_hierarchy("TOP.PLATFORM.COSIM", target.core_id);
+}
+
+void mcmi::issue_bypass(hart_id_t hart, mem_t& m) {
+  const auto target = decode_imsic_addr(m.pa, (uint64_t{1} << 55) | FLAGS_pa_mask);
+  if (!target) {
+    bridge_->process_dut_mcm_bypass(hart, m, bypass_pokes_cache(m));
+    return;
+  }
+
+  const auto destination = imsic_bypass_destination(*target);
+  if (destination == cvm::topology::null) {
+    // Logged below ERROR so that a map configured for more harts than are
+    // instanced is not reported as a defect.
+    ++imsic_bypass_unrouted_count_;
+    cvm::log(cvm::MEDIUM, "[mcmi] IMSIC bypass not bracketed, destination hart has no cosim instance: cycle={} hart={} pa={:#x}\n",
+             m.cycle, target->core_id, m.pa);
+    bridge_->process_dut_mcm_bypass(hart, m, bypass_pokes_cache(m));
+    return;
+  }
+
+  cvm::log(cvm::MEDIUM, "[mcmi] IMSIC bypass bracketed: cycle={} pa={:#x} destination hart={} file={}\n",
+           m.cycle, m.pa, target->core_id, target->machine ? "M" : "S");
+  // The destination bridge snapshots its interrupt state around the poke, so
+  // the bracket relies on the immediate dispatch of messenger.signal.
+  cvm::registry::messenger.signal(destination, bridge::imsic_bypass_bracket{bridge::imsic_bypass_bracket::phase_e::pre, m.cycle});
+  bridge_->process_dut_mcm_bypass(hart, m, bypass_pokes_cache(m));
+  cvm::registry::messenger.signal(destination, bridge::imsic_bypass_bracket{bridge::imsic_bypass_bracket::phase_e::post, m.cycle});
+}
+
 void mcmi::process(const rv_tester_transactions::cosim::m_mcmi_bypass<>& m_mcmi_bypass) {
   if (terminated_ || in_reset_)
     return;
@@ -382,7 +418,7 @@ void mcmi::process(const rv_tester_transactions::cosim::m_mcmi_bypass<>& m_mcmi_
           sc_bypass_.emplace(m.tag, m);
           return;
         }
-        bridge_->process_dut_mcm_bypass(m_mcmi_bypass.hart, m, bypass_pokes_cache(m));
+        issue_bypass(m_mcmi_bypass.hart, m);
       },
       [&](uint64_t start_addr, size_t size, const std::bitset<256>& data_vec, const std::string&) {
         // Split access
@@ -391,7 +427,7 @@ void mcmi::process(const rv_tester_transactions::cosim::m_mcmi_bypass<>& m_mcmi_
         m.data_vec = data_vec;
         m.v_ext = m_mcmi_bypass.v_ext;
         m.elem_idx = m_mcmi_bypass.elem_idx;
-        bridge_->process_dut_mcm_bypass(m_mcmi_bypass.hart, m, bypass_pokes_cache(m));
+        issue_bypass(m_mcmi_bypass.hart, m);
       });
 }
 
@@ -598,6 +634,8 @@ void mcmi::process_ncio_fetches(const rv_tester_transactions::cosim::m_rvfi<>& m
 
 void mcmi::process(const rv_tester_transactions::cosim::m_drain<>&) {
   terminated_ = true;
+  if (imsic_bypass_unrouted_count_)
+    cvm::log(cvm::MEDIUM, "[mcmi id{}] IMSIC bypasses not bracketed: {}\n", id_, imsic_bypass_unrouted_count_);
 }
 
 void mcmi::process(const rv_tester::terminate_called_mem_checks&) {
