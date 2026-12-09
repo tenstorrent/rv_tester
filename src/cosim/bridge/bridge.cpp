@@ -3119,8 +3119,10 @@ void bridge::process_dut_interrupt(hart_id_t hart, rv_intr_t& i) {
   if (i.mip_set[buserr_bit] || i.mip_set[C_HWAI] || i.mip_set[LO_PRI_RASI] || i.mip_set[HI_PRI_RASI] || i.mip_set[C_ENTROPY]) {
     bridge_log(cvm::MEDIUM, "<{}> Local interrupt set: mip={} buserr_bit={}\n", i.cycle, to_string(i), buserr_bit);
 
-    std::bitset<64> non_std_mip_bits = i.mip_set[buserr_bit] << buserr_bit | i.mip_set[C_HWAI] << C_HWAI |
-                                       static_cast<uint64_t>(i.mip_set[LO_PRI_RASI]) << LO_PRI_RASI | static_cast<uint64_t>(i.mip_set[HI_PRI_RASI]) << HI_PRI_RASI | static_cast<uint64_t>(i.mip_set[C_ENTROPY]) << C_ENTROPY;
+    std::bitset<64> non_std_mip_bits = 0;
+    for (const size_t bit : std::array<size_t, 5>{buserr_bit, C_HWAI, LO_PRI_RASI, HI_PRI_RASI, C_ENTROPY}) {
+      non_std_mip_bits[bit] = i.mip_set[bit];
+    }
     poke_non_standard_interrupt(hart, i.cycle, non_std_mip_bits, i.intr_during_ucode);
   }
 }

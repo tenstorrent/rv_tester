@@ -316,8 +316,10 @@ void rvfi::process(const rv_tester_transactions::cosim::m_trap<>& m_trap) {
         vec_cmode_mem_errors_[vec_cmode_first_tag_] = true;
       }
     }
+    // Patch-mode RVFI records are retagged with patch_mode_first_tag_; bridge tag matching uses the same tag space
+    const uint64_t excp_vec_cmode_tag = patch_mode_ && FLAGS_patch_mode_tag_override ? patch_mode_first_tag_ : vec_cmode_first_tag_;
     if (FLAGS_cosim)
-      bridge_->process_dut_excp(id_, m_trap.cause, m_trap.order, vec_cmode_first_tag_);
+      bridge_->process_dut_excp(id_, m_trap.cause, m_trap.order, excp_vec_cmode_tag);
   }
 }
 
