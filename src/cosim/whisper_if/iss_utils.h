@@ -55,19 +55,45 @@ void whisperClient<URV>::collectRands(HartInfo& h) {
     h.steps++;
     h.remaining_steps--;
 
-    if (FLAGS_iss_select_priv_mode != "") {
-      auto priv = hart->lastPrivMode();
-      auto virt = hart->lastVirtMode();
-      auto foo = int(priv) | (int(virt) << 2);
-      if (std::find(priv_mode.begin(), priv_mode.end(), priv_map[foo]) == priv_mode.end())
-        continue;
-    }
+    std::vector<std::string> ignore = cosim_util::split_string(FLAGS_iss_select_ignore, ",");
+    unsigned exec_priv = unsigned(hart->lastPrivMode());
+    bool exec_virt = hart->lastVirtMode();
 
     virt_pc = hart->lastPc();
     hart->readInst(virt_pc, phys_pc, inst);
     disasm = whisper::disassemble(inst);
     instr = cosim_util::get_nth_word(disasm, 1);
     cvm::log(cvm::FULL, "Hart:{} PC: 0x{:x} Inst: 0x{:x} disasm:{} Step:{} \n", h.id, virt_pc, inst, instr, h.steps);
+
+    // Trap state is tracked on every step, ahead of the privilege filter, so that an
+    // xRET retired in a filtered-out mode still ends the handler.
+    // Collection can start part-way through a handler. Until the first trap is seen, an
+    // xRET means every step collected so far ran inside that handler.
+    bool handler_step = h.in_trap;
+    bool is_xret = instr == "mret" || instr == "sret" || instr == "mnret";
+    if (hart->lastInstructionTrapped()) {
+      is_trap = true;
+      curr_pc = hart->pc();
+      hart->readInst(curr_pc, curr_phys_pc, curr_inst);
+      curr_disasm = whisper::disassemble(curr_inst);
+      curr_instr = cosim_util::get_nth_word(curr_disasm, 1);
+      h.in_trap = true;
+      h.trap_seen = true;
+    } else if (is_xret) {
+      if (!h.in_trap && !h.trap_seen && cosim_util::has_substring(ignore, "trap"))
+        h.clear();
+      handler_step = handler_step || !h.trap_seen;
+      h.in_trap = false;
+      h.trap_seen = true;
+    }
+    if ((handler_step || is_trap) && cosim_util::has_substring(ignore, "trap"))
+      continue;
+
+    if (FLAGS_iss_select_priv_mode != "") {
+      auto mode = int(exec_priv) | (int(exec_virt) << 2);
+      if (std::find(priv_mode.begin(), priv_mode.end(), priv_map[mode]) == priv_mode.end())
+        continue;
+    }
 
     if (cosim_util::has_substring(bias_instrs, instr))
       is_special = true;
@@ -79,23 +105,6 @@ void whisperClient<URV>::collectRands(HartInfo& h) {
         type = STORE;
     }
 
-    // handle traps
-    if (hart->lastInstructionTrapped()) {
-      is_trap = true;
-      auto curr_pc = hart->pc();
-      hart->readInst(curr_pc, curr_phys_pc, curr_inst);
-      curr_disasm = whisper::disassemble(inst);
-      curr_instr = cosim_util::get_nth_word(curr_disasm, 1);
-    }
-    if (h.in_trap && !is_trap) {
-      if (cosim_util::has_substring(cosim_util::split_string(curr_instr, ","), "ret")) // FIXME
-        h.in_trap = false;
-    } else if (is_trap) {
-      h.in_trap = true;
-    }
-    if (h.in_trap && cosim_util::has_substring(cosim_util::split_string(FLAGS_iss_select_ignore, ","), "trap"))
-      continue;
-
     // Page Table entries
     if ((cosim_util::has_substring(bias_instrs, "pte")) ||
         (!cosim_util::has_substring(cosim_util::split_string(FLAGS_iss_select_ignore, ","), "pte"))) {
@@ -103,37 +112,37 @@ void whisperClient<URV>::collectRands(HartInfo& h) {
         std::vector<uint64_t> ptes;
         hart->getPageTableWalkEntries(true /*isinstr*/, i, ptes);
         for (auto& pte_pa : ptes)
-          iss_ptes_pc.emplace_back(PC, instr, virt_pc, pte_pa);
+          iss_ptes_pc.emplace_back(PC, instr, virt_pc, pte_pa, exec_priv, exec_virt, true);
         hart->getPageTableWalkEntries(false, i, ptes);
         for (auto& pte_pa : ptes) {
           if (type == LOAD)
-            iss_ptes_ld.emplace_back(type, instr, virt_pc, pte_pa);
+            iss_ptes_ld.emplace_back(type, instr, virt_pc, pte_pa, exec_priv, exec_virt, true);
           else
-            iss_ptes_st.emplace_back(type, instr, virt_pc, pte_pa);
+            iss_ptes_st.emplace_back(type, instr, virt_pc, pte_pa, exec_priv, exec_virt, true);
         }
       }
     }
 
     // add PCs to randoms
     if (is_special || is_trap || is_branch_taken || (rng1() % 100 < 30)) {
-      h.pc.emplace_back(PC, instr, virt_pc, phys_pc);
+      h.pc.emplace_back(PC, instr, virt_pc, phys_pc, exec_priv, exec_virt);
       if (is_trap)
-        h.pc.emplace_back(PC, curr_instr, curr_pc, curr_phys_pc);
+        h.pc.emplace_back(PC, curr_instr, curr_pc, curr_phys_pc, unsigned(hart->privilegeMode()), hart->virtMode());
       for (auto& iss_pte : iss_ptes_pc)
         if (rng1() % 100 < 25)
-          h.pc.emplace_back(PC, iss_pte.disasm, iss_pte.virt_addr, iss_pte.phys_addr);
+          h.pc.emplace_back(PC, iss_pte.disasm, iss_pte.virt_addr, iss_pte.phys_addr, iss_pte.priv, iss_pte.virt, true);
     }
 
     if (type == LOAD) {
-      h.ld.emplace_back(type, instr, virt_addr, phys_addr);
+      h.ld.emplace_back(type, instr, virt_addr, phys_addr, exec_priv, exec_virt);
       for (auto& iss_pte : iss_ptes_ld)
         if (rng1() % 100 < 25)
-          h.ld.emplace_back(LOAD, iss_pte.disasm, iss_pte.virt_addr, iss_pte.phys_addr);
+          h.ld.emplace_back(LOAD, iss_pte.disasm, iss_pte.virt_addr, iss_pte.phys_addr, iss_pte.priv, iss_pte.virt, true);
     } else if (type == STORE) {
-      h.st.emplace_back(type, instr, virt_addr, phys_addr);
+      h.st.emplace_back(type, instr, virt_addr, phys_addr, exec_priv, exec_virt);
       for (auto& iss_pte : iss_ptes_st)
         if (rng1() % 100 < 25)
-          h.st.emplace_back(STORE, iss_pte.disasm, iss_pte.virt_addr, iss_pte.phys_addr);
+          h.st.emplace_back(STORE, iss_pte.disasm, iss_pte.virt_addr, iss_pte.phys_addr, iss_pte.priv, iss_pte.virt, true);
     }
     h.uniqify();
     if ((h.ld.size() >= FLAGS_iss_select_num_randload &&
@@ -173,6 +182,8 @@ int whisperClient<URV>::processStandaloneInfo() {
     h.hart = system_iss->ithHart(i).get();
     h.total_instrs = system_->ithHart(i).get()->getInstructionCount();
     h.num_free_steps = uint64_t((h.total_instrs * FLAGS_iss_select_test_stage_pct) / 100);
+    URV mhartid = i;
+    h.mhartid = h.hart->peekCsr(WdRiscv::CsrNumber::MHARTID, mhartid) ? uint64_t(mhartid) : uint64_t(i);
     rand_addrs_map_[i] = h;
   }
 
