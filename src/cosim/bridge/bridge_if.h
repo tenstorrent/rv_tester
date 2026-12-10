@@ -180,6 +180,7 @@ typedef struct mem_cl_s {
   std::bitset<512> data;
   uint64_t mask;
   bool error;
+  bool dropped = false;
 
   mem_cl_s() {
     clear();

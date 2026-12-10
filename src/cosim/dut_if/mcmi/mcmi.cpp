@@ -450,6 +450,7 @@ void mcmi::process(const rv_tester_transactions::cosim::m_mcmi_write<>& m_mcmi_w
   m.mask = m_mcmi_write.mask;
   m.data = m_mcmi_write.data;
   m.error = m_mcmi_write.error;
+  m.dropped = m_mcmi_write.error;
 
   if (check_axi_error(m.pa & ~0x3f)) {
     m.error = 1;

@@ -72,6 +72,7 @@ DEFINE_bool(flags_check, true, "Enable cosim checks on fflags");
 DEFINE_uint64(max_cycle, 10000000, "Max cycle limit to terminate the sim");
 DEFINE_int32(debug_excp_mcause, 24, "MCAUSE value for debug exception");
 DEFINE_bool(whisper_client_check, true, "Removing Whisper API client checks");
+DEFINE_bool(mcm_restore_dropped_drain, true, "Keep whisper memory unchanged for a merge-buffer drain whose stores were dropped");
 DEFINE_bool(hyp_save_restore_en, true, "Save/restore hypervisor masked CSRs on misa.H transition");
 DEFINE_string(hyp_masked_csr, "", "CSRs saved/restored on misa.H transition with their misa.H masked fields. Format: addr:mask,addr:mask");
 DEFINE_bool(translation_check, false, "Do VA-PA translation check");
@@ -2874,11 +2875,41 @@ void bridge::process_dut_mcm_write(hart_id_t hart, mem_cl_t& m) {
   for (unsigned i = 0; i < 64; i++) {
     data[i] = (uint8_t)((m.data >> (i * 8)) & std::bitset<512>(0xff)).to_ulong();
   }
+  // A dropped drain discards its stores, so the line must keep its pre-drain
+  // value in whisper after the merge-buffer bookkeeping.
+  const bool restore_line = m.dropped && FLAGS_mcm_restore_dropped_drain;
+  std::vector<std::pair<uint64_t, uint64_t>> saved_dwords;
+  if (restore_line) {
+    for (unsigned dw = 0; dw < 8; dw++) {
+      if (((m.mask >> (dw * 8)) & 0xff) == 0)
+        continue;
+      uint64_t addr = m.pa + dw * 8;
+      uint64_t value = 0;
+      bool peek_valid = false;
+      if ((!cvm::registry::messenger.call<whisperClient<uint64_t>::whisperPeekRPC>(cvm::topology::get_from_hierarchy("TOP.PLATFORM.WHISPER_CLIENT", 0), hart, 'm', addr, value, peek_valid) || !peek_valid) && FLAGS_whisper_client_check) {
+        error("Hart {}: Failed to peek memory {:#x} before dropped mcm store drain\n", hart, addr);
+        return;
+      }
+      saved_dwords.emplace_back(addr, value);
+    }
+  }
+
   bool valid = false;
   if ((!cvm::registry::messenger.call<whisperClient<uint64_t>::whisperMcmWriteRPC>(cvm::topology::get_from_hierarchy("TOP.PLATFORM.WHISPER_CLIENT", 0), hart, m.cycle, m.pa, 64, data, m.mask, m.error, valid) || !valid) && FLAGS_whisper_client_check) {
     error("Hart {}: Failed mcm store drain\n", hart);
     return;
   }
+
+  for (const auto& [addr, value] : saved_dwords) {
+    bool poke_valid = false;
+    if ((!cvm::registry::messenger.call<whisperClient<uint64_t>::whisperPokeMemRPC>(cvm::topology::get_from_hierarchy("TOP.PLATFORM.WHISPER_CLIENT", 0), hart, m.cycle, 'm', addr, 8, value, true, false, poke_valid) || !poke_valid) && FLAGS_whisper_client_check) {
+      error("Hart {}: Failed to restore memory {:#x} after dropped mcm store drain\n", hart, addr);
+      return;
+    }
+  }
+  if (restore_line)
+    bridge_log(cvm::MEDIUM, "<{}> mcm_write dropped, whisper line restored [addr={:#x}, mask={:016x}, dwords={}]\n",
+               m.cycle, m.pa, m.mask, saved_dwords.size());
 
   std::string log_str = fmt::format("<{}> mcm_write [valid={}, addr={:#x}, mask={:016x}, error={}, data=", m.cycle, valid, m.pa, m.mask, m.error);
   for (int i = 63; i >= 0; i--)
