@@ -355,6 +355,10 @@ eot::~eot() {
 }
 
 extern "C" {
+long long get_max_instr() {
+  return FLAGS_max_instr;
+}
+
 int is_eot_tohost() {
   if (FLAGS_eot == "tohost")
     return 1;

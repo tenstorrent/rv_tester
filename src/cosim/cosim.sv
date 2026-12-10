@@ -245,6 +245,7 @@ module cosim
 
   import "DPI-C" function longint get_max_cycle();
   import "DPI-C" function longint get_max_stall_cycle();
+  import "DPI-C" function longint get_max_instr();
   import "DPI-C" context function int is_eot_tohost();
   import "DPI-C" function void report_max_stall_timeout(int hart, longint max_stall_cycle);
 
@@ -1691,6 +1692,13 @@ end
       end
       if (rvfi[0].valid == '1 && rvfi[0].pc_rdata == dram_base) begin
         boot_done <= '1;
+      end
+      if (timeout_scale_en && eot_max_instr) begin
+        automatic longint unsigned updated_max_instr = get_max_instr();
+        if (max_instructions < updated_max_instr) begin
+          max_instructions <= updated_max_instr;
+          $display("\nHart %0d:  Updated max_instr=%0d", NUM, updated_max_instr);
+        end
       end
       if (max_cycle_update_valid) begin
         if (max_cycle < updated_max_cycle) begin
