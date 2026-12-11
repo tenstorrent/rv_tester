@@ -34,7 +34,7 @@ DEFINE_int32(max_intr_count, 0, "Maximum interrupts that can be driven per test"
 
 // ---- Backpressure plusarg ----
 DEFINE_uint32(msi_backpressure_threshold, 8, "Minimum free AXI IDs required to proceed with MSI write (0 disables backpressure)");
-DEFINE_uint32(msi_backpressure_timeout, 10000, "Timeout for MSI backpressure");
+DEFINE_uint32(msi_backpressure_timeout, 10000, "Consecutive MSI attempts deferred by backpressure before an error is reported");
 
 // Logging
 DEFINE_bool(enable_external_interrupt_sequence_debug, false, "Enable external_interrupt_sequence debug");
@@ -405,18 +405,18 @@ void external_interrupt_sequence::send_msi(uint64_t intr_num, unsigned intr_file
 bool external_interrupt_sequence::check_axi_backpressure() {
   if (FLAGS_msi_backpressure_threshold <= 0)
     return false;
-  msi_wait_timeout_++;
   unsigned free_ids = cvm::registry::messenger.call<axi_sw_mst_free_aw_ids_rpc>(axi_mst_loc_l);
   if (free_ids <= FLAGS_msi_backpressure_threshold) {
     log(cvm::HIGH, "[ExtInterruptSeq] Backpressure: only {} free AXI IDs (threshold={}), deferring MSI\n",
         free_ids, FLAGS_msi_backpressure_threshold);
-    msi_wait_timeout_ = 0;
+    if (++msi_wait_timeout_ >= FLAGS_msi_backpressure_timeout)
+      log(cvm::ERROR, "MSI Backpressure timeout: {} cycles\n", msi_wait_timeout_);
+    // A write issued without a free AXI ID is dropped by the master, so the MSI
+    // remains deferred after the error.
     return true;
   }
-  if (msi_wait_timeout_ >= FLAGS_msi_backpressure_timeout) {
-    log(cvm::ERROR, "MSI Backpressure timeout: {} cycles\n", msi_wait_timeout_);
-    return false;
-  }
+  // The timeout bounds consecutive deferrals.
+  msi_wait_timeout_ = 0;
   return false;
 }
 
