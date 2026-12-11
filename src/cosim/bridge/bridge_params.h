@@ -254,4 +254,13 @@ inline std::string intr_name(size_t cause) {
   return std::to_string(cause);
 }
 
+// mip bit of an interrupt cause. A trap into VS-mode reports VSSI/VSTI/VSEI under
+// their S-level codes; every other cause, an hvictl-injected IID included, is
+// reported untranslated and can be the top bit.
+inline uint64_t intr_mip_bit(uint64_t cause, bool virt_mode) {
+  if (virt_mode && (cause == SSI || cause == STI || cause == SEI))
+    return cause + 1;
+  return cause;
+}
+
 } // namespace
