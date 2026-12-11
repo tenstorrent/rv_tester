@@ -13,6 +13,7 @@
 #include "src/transactors/axi_sw/eam.hpp"
 #include "src/rv_tester_plusargs.h"
 #include "cvm/logger.hpp"
+#include "cvm/random.hpp"
 
 // Error responses
 DEFINE_string(axi_resp_slverr_addr, "", "List of addresses that need slverr response, can be a single value or a range. Ex: 0x1000,0x2000-0x3000");
@@ -22,7 +23,7 @@ DEFINE_int32(axi_resp_slverr_threshold, 2, "Threshold upto which  slverr injecti
 DEFINE_int32(axi_resp_decerr_threshold, 2, "Threshold upto which decerr injection happens for a particular address");
 DEFINE_string(axi_resp_slverr_pattern, "", "Pattern for alternating slverr responses in format 'n:e' where n is normal responses and e is error responses");
 DEFINE_string(axi_resp_decerr_pattern, "", "Pattern for alternating decerr responses in format 'n:e' where n is normal responses and e is error responses");
-DEFINE_string(axi_resp_err_beat, "last", "Beats of a read burst that carry an injected slverr/decerr. last: last beat only. first: first beat only. all: every beat, decided on the first beat's address. addr: each beat whose own address is in the error list");
+DEFINE_string(axi_resp_err_beat, "last", "Beats of a read burst that carry an injected slverr/decerr. last: last beat only. first: first beat only. all: every beat, decided on the first beat's address. addr: each beat whose own address is in the error list. random: last, first or all, chosen per cacheline from the simulation seed");
 DEFINE_bool(axi_err_after_test_start, false, "Keep axi errors disabled till test_start_label");
 
 template <typename T>
@@ -100,8 +101,10 @@ void axi::setup_error_lists() {
     err_beat_ = err_beat_t::ALL;
   } else if (FLAGS_axi_resp_err_beat == "addr") {
     err_beat_ = err_beat_t::ADDR;
+  } else if (FLAGS_axi_resp_err_beat == "random") {
+    err_beat_ = err_beat_t::RANDOM;
   } else {
-    cvm::log(cvm::ERROR, "[axi] unknown axi_resp_err_beat={}, expected last, first, all or addr\n", FLAGS_axi_resp_err_beat);
+    cvm::log(cvm::ERROR, "[axi] unknown axi_resp_err_beat={}, expected last, first, all, addr or random\n", FLAGS_axi_resp_err_beat);
   }
 }
 
@@ -354,6 +357,15 @@ cvm::messenger::task<void> axi::operator()() {
 
     read_error_ranges read_error_hit;
     axi::resp_t burst_read_error = RESP_OKAY;
+    err_beat_t read_err_beat = err_beat_;
+    if (err_beat_ == err_beat_t::RANDOM) {
+      if (!random_beat_seed_)
+        random_beat_seed_ = cvm::rand::uniform_dist<std::uint64_t>()();
+      // Keyed on the cacheline so repeated reads of a line see the same choice.
+      static constexpr err_beat_t choices[] = {err_beat_t::LAST, err_beat_t::FIRST, err_beat_t::ALL};
+      const addr_t cacheline = (addr & ~FLAGS_pa_mask) >> 6;
+      read_err_beat = choices[(*random_beat_seed_ ^ cacheline) % std::size(choices)];
+    }
 
     for (addr_t n = 1; n <= burst_len; n++) {
 
@@ -469,7 +481,7 @@ cvm::messenger::task<void> axi::operator()() {
 
           const bool first = n == 1;
           axi::resp_t injected_resp = RESP_OKAY;
-          switch (err_beat_) {
+          switch (read_err_beat) {
           case err_beat_t::LAST:
             if (last)
               injected_resp = read_error_resp(err_addr, read_error_hit);
@@ -485,6 +497,8 @@ cvm::messenger::task<void> axi::operator()() {
             break;
           case err_beat_t::ADDR:
             injected_resp = read_error_resp(err_addr, read_error_hit);
+            break;
+          case err_beat_t::RANDOM:
             break;
           }
           if (injected_resp != RESP_OKAY) {

@@ -8,6 +8,7 @@
 #include <atomic>
 #include <iostream>
 #include <functional>
+#include <optional>
 #include <unordered_map>
 #include "transactor.h"
 #include "bus_error_list.h"
@@ -228,6 +229,7 @@ private:
     FIRST,
     ALL,
     ADDR,
+    RANDOM,
   };
   err_beat_t err_beat_{err_beat_t::LAST};
 
@@ -239,6 +241,7 @@ private:
   };
   resp_t read_error_resp(addr_t addr, read_error_ranges& hit);
   void advance_read_error_counts(const read_error_ranges& hit);
+  std::optional<std::uint64_t> random_beat_seed_;
 
   int num_slverr_resp_{0};
   int num_decerr_resp_{0};
