@@ -269,6 +269,7 @@ private:
 
 private:
   const uint64_t sc_slice_base_;
+  const uint32_t num_clusters_;
 
   std::map<uint64_t, uint64_t> hypervisor_mask_map_;
 
