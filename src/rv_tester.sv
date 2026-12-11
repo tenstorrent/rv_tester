@@ -167,7 +167,9 @@ module rv_tester
     unused_harness_inputs_ok = warm_reset_release_hang ^ force_ref_clk ^ (^core_no_fetch);
 `ifndef CACHE_MODEL_EN
     for (int i = 0; i < 2; i++)
-      unused_harness_inputs_ok ^= (^dfetch_cl_addr[i]) ^ (^writeback_cl_addr[i]);
+      unused_harness_inputs_ok ^= (^dfetch_cl_addr[i]) ^ (^writeback_cl_addr[i]) ^
+                                  (^writeback_cl_data[i]) ^ (^writeback_cl_mask[i]);
+    unused_harness_inputs_ok ^= ^writeback_cl_retained;
     for (int i = 0; i < rv_tester_params::NHARTS; i++)
       unused_harness_inputs_ok ^= (^devict_cl_addr[i]) ^ devict_cl_valid[i] ^ (^flush_cl_addr[i]) ^ flush_cl_valid[i];
 `endif
@@ -777,10 +779,14 @@ end
   // Dummy variables to prevent X - props #FIXME : remove later when making cache model default
   logic [51:0] devict_addr;
   logic [51:0] writeback_addr [1:0];
+  logic [511:0] writeback_data [1:0];
+  logic [63:0] writeback_mask [1:0];
   logic [51:0] dfetch_addr [1:0];
   assign devict_addr = '0;
   for(genvar i = 0; i < 2; i++) begin : no_cache_model_init
     assign writeback_addr[i] = '0;
+    assign writeback_data[i] = '0;
+    assign writeback_mask[i] = '0;
     assign dfetch_addr[i] = '0;
   end
  `endif
@@ -843,6 +849,9 @@ end
                      .flush_cl_addr(flush_cl_addr[c]),
                      .writeback_cl_valid(mcm_writeback_valid[c]),
                      .writeback_cl_addr(writeback_cl_addr),
+                     .writeback_cl_data(writeback_cl_data),
+                     .writeback_cl_mask(writeback_cl_mask),
+                     .writeback_cl_retained(writeback_cl_retained),
                      .dfetch_cl_valid(mcm_dfetch_valid[c]),
                      .dfetch_cl_addr(dfetch_cl_addr),
  `else
@@ -852,6 +861,9 @@ end
                      .flush_cl_addr('0),
                      .writeback_cl_valid('0),
                      .writeback_cl_addr(writeback_addr),
+                     .writeback_cl_data(writeback_data),
+                     .writeback_cl_mask(writeback_mask),
+                     .writeback_cl_retained('0),
                      .dfetch_cl_valid('0),
                      .dfetch_cl_addr(dfetch_addr),
                      // Tying to 0 to prevent X-propagation

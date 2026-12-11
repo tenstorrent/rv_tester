@@ -325,6 +325,9 @@ package rv_tester_params;
   output logic [1:0]                       dfetch_cl_valid,                                      \
   output logic [51:0]                      writeback_cl_addr[1:0],                               \
   output logic [1:0]                       writeback_cl_valid,                                    \
+  output logic [511:0]                     writeback_cl_data[1:0],                               \
+  output logic [63:0]                      writeback_cl_mask[1:0],                               \
+  output logic [1:0]                       writeback_cl_retained,                                 \
   output logic [51:0]                      devict_cl_addr [rv_tester_params::NHARTS-1:0],         \
   output logic                             devict_cl_valid [rv_tester_params::NHARTS-1:0],        \
   output logic [51:0]                      flush_cl_addr [rv_tester_params::NHARTS-1:0],         \
@@ -402,6 +405,9 @@ package rv_tester_params;
   logic [1:0]                              dfetch_cl_valid;                                       \
   logic [51:0]                             writeback_cl_addr[1:0];                                \
   logic [1:0]                              writeback_cl_valid;                                    \
+  logic [511:0]                            writeback_cl_data[1:0];                                \
+  logic [63:0]                             writeback_cl_mask[1:0];                                \
+  logic [1:0]                              writeback_cl_retained;                                 \
   logic [51:0]                             devict_cl_addr [rv_tester_params::NHARTS-1:0];         \
   logic                                    devict_cl_valid [rv_tester_params::NHARTS-1:0];        \
   logic [51:0]                             flush_cl_addr  [rv_tester_params::NHARTS-1:0];         \

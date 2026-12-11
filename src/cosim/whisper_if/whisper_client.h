@@ -126,6 +126,8 @@ public:
   bool whisperMcmIEvict(int hart, uint64_t time, uint64_t addr, bool& valid);
   bool whisperMcmDEvict(int hart, uint64_t time, uint64_t addr, bool& valid);
   bool whisperMcmDWriteback(int hart, uint64_t time, uint64_t addr, bool& valid);
+  bool whisperMcmDWritebackData(int hart, uint64_t time, uint64_t addr, const std::vector<uint8_t>& data,
+                                uint64_t mask, bool retained, bool& valid);
   bool whisperMcmDFetch(int hart, uint64_t time, uint64_t addr, bool& valid);
   bool whisperMcmDecode(int hart, uint64_t time, uint64_t tag, uint64_t addr, unsigned size, bool& valid);
   bool whisperMcmEnd(int hart, uint64_t time, bool& valid);
@@ -197,6 +199,7 @@ public:
   CVM_MESSENGER_procedure_call(whisperMcmIEvictRPC, bool(int, uint64_t, uint64_t, bool&));
   CVM_MESSENGER_procedure_call(whisperMcmDEvictRPC, bool(int, uint64_t, uint64_t, bool&));
   CVM_MESSENGER_procedure_call(whisperMcmDWritebackRPC, bool(int, uint64_t, uint64_t, bool&));
+  CVM_MESSENGER_procedure_call(whisperMcmDWritebackDataRPC, bool(int, uint64_t, uint64_t, const std::vector<uint8_t>&, uint64_t, bool, bool&));
   CVM_MESSENGER_procedure_call(whisperMcmDFetchRPC, bool(int, uint64_t, uint64_t, bool&));
   CVM_MESSENGER_procedure_call(whisperMcmDecodeRPC, bool(int, uint64_t, uint64_t, uint64_t, unsigned, bool&));
   CVM_MESSENGER_procedure_call(whisperMcmEndRPC, bool(int, uint64_t, bool&));

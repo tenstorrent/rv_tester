@@ -47,6 +47,11 @@ void mcmi::configure() {
       bridge::error_loc>(loc_);
 
   connect<rv_tester::terminate_called_mem_checks>(cvm::topology::get_from_type("PLATFORM", 0));
+
+  // Reported once: an unusable layout otherwise disables the bracket without any trace.
+  if (id_ == 0)
+    cvm::log(cvm::MEDIUM, "[mcmi] IMSIC bypass bracketing {}\n",
+             imsic_layout_valid() ? "active" : "inactive: the address map has no usable IMSIC layout");
 }
 
 mcmi::~mcmi() {
@@ -338,6 +343,42 @@ bool mcmi::bypass_pokes_cache(const mem_t& m) {
   return m.attr == 0x1000;
 }
 
+// The IMSIC core field is the logical hart, which is the cosim instance index
+// in the cluster testbench. Any other mapping yields null and no bracket.
+cvm::topology::loc_t mcmi::imsic_bypass_destination(const imsic_file_target_t& target) const {
+  const uint32_t nharts = cvm::topology::attr(cvm::topology::get_from_type("PLATFORM", 0), "NHARTS").second;
+  if (target.core_id >= nharts)
+    return cvm::topology::null;
+  return cvm::topology::get_from_hierarchy("TOP.PLATFORM.COSIM", target.core_id);
+}
+
+void mcmi::issue_bypass(hart_id_t hart, mem_t& m) {
+  const auto target = decode_imsic_addr(m.pa, FLAGS_pa_mask);
+  if (!target) {
+    bridge_->process_dut_mcm_bypass(hart, m, bypass_pokes_cache(m));
+    return;
+  }
+
+  const auto destination = imsic_bypass_destination(*target);
+  if (destination == cvm::topology::null) {
+    // Logged below ERROR so that a map configured for more harts than are
+    // instanced is not reported as a defect.
+    ++imsic_bypass_unrouted_count_;
+    cvm::log(cvm::MEDIUM, "[mcmi] IMSIC bypass not bracketed, destination hart has no cosim instance: cycle={} hart={} pa={:#x}\n",
+             m.cycle, target->core_id, m.pa);
+    bridge_->process_dut_mcm_bypass(hart, m, bypass_pokes_cache(m));
+    return;
+  }
+
+  cvm::log(cvm::MEDIUM, "[mcmi] IMSIC bypass bracketed: cycle={} pa={:#x} destination hart={} file={}\n",
+           m.cycle, m.pa, target->core_id, target->machine ? "M" : "S");
+  // The destination bridge snapshots its interrupt state around the poke, so
+  // the bracket relies on the immediate dispatch of messenger.signal.
+  cvm::registry::messenger.signal(destination, bridge::imsic_bypass_bracket{bridge::imsic_bypass_bracket::phase_e::capture, m.cycle});
+  bridge_->process_dut_mcm_bypass(hart, m, bypass_pokes_cache(m));
+  cvm::registry::messenger.signal(destination, bridge::imsic_bypass_bracket{bridge::imsic_bypass_bracket::phase_e::evaluate, m.cycle});
+}
+
 void mcmi::process(const rv_tester_transactions::cosim::m_mcmi_bypass<>& m_mcmi_bypass) {
   if (terminated_ || in_reset_)
     return;
@@ -382,7 +423,7 @@ void mcmi::process(const rv_tester_transactions::cosim::m_mcmi_bypass<>& m_mcmi_
           sc_bypass_.emplace(m.tag, m);
           return;
         }
-        bridge_->process_dut_mcm_bypass(m_mcmi_bypass.hart, m, bypass_pokes_cache(m));
+        issue_bypass(m_mcmi_bypass.hart, m);
       },
       [&](uint64_t start_addr, size_t size, const std::bitset<256>& data_vec, const std::string&) {
         // Split access
@@ -391,7 +432,7 @@ void mcmi::process(const rv_tester_transactions::cosim::m_mcmi_bypass<>& m_mcmi_
         m.data_vec = data_vec;
         m.v_ext = m_mcmi_bypass.v_ext;
         m.elem_idx = m_mcmi_bypass.elem_idx;
-        bridge_->process_dut_mcm_bypass(m_mcmi_bypass.hart, m, bypass_pokes_cache(m));
+        issue_bypass(m_mcmi_bypass.hart, m);
       });
 }
 
@@ -409,6 +450,7 @@ void mcmi::process(const rv_tester_transactions::cosim::m_mcmi_write<>& m_mcmi_w
   m.mask = m_mcmi_write.mask;
   m.data = m_mcmi_write.data;
   m.error = m_mcmi_write.error;
+  m.dropped = m_mcmi_write.error;
 
   if (check_axi_error(m.pa & ~0x3f)) {
     m.error = 1;
@@ -541,10 +583,23 @@ void mcmi::process(const rv_tester_transactions::cosim::m_mcmi_writeback<>& m_mc
   if (in_reset_)
     return;
 
-  cvm::log(cvm::FULL, "Remote Procedural Call to Whisper for mcm writeback [sv implementation] to addr : {:#x}\n", m_mcmi_writeback.addr);
+  cvm::log(cvm::FULL, "Remote Procedural Call to Whisper for mcm writeback [sv implementation] to addr : {:#x}, mask : {:#x}, retained : {}\n",
+           m_mcmi_writeback.addr, m_mcmi_writeback.mask, m_mcmi_writeback.retained);
 
   bool valid = false;
-  if ((!cvm::registry::messenger.call<whisperClient<uint64_t>::whisperMcmDWritebackRPC>(cvm::topology::get_from_hierarchy("TOP.PLATFORM.WHISPER_CLIENT", 0), 0, m_mcmi_writeback.cycle, m_mcmi_writeback.addr, valid) || !valid) && FLAGS_whisper_client_check) {
+  bool sent = false;
+  auto whisper = cvm::topology::get_from_hierarchy("TOP.PLATFORM.WHISPER_CLIENT", 0);
+  if (m_mcmi_writeback.mask != 0) {
+    std::vector<uint8_t> data(64);
+    for (size_t i = 0; i < data.size(); ++i)
+      data[i] = static_cast<uint8_t>(((m_mcmi_writeback.data >> (i * 8)) & std::bitset<512>(0xff)).to_ulong());
+    sent = cvm::registry::messenger.call<whisperClient<uint64_t>::whisperMcmDWritebackDataRPC>(
+        whisper, 0, m_mcmi_writeback.cycle, m_mcmi_writeback.addr, data, m_mcmi_writeback.mask, bool(m_mcmi_writeback.retained), valid);
+  } else {
+    sent = cvm::registry::messenger.call<whisperClient<uint64_t>::whisperMcmDWritebackRPC>(
+        whisper, 0, m_mcmi_writeback.cycle, m_mcmi_writeback.addr, valid);
+  }
+  if ((!sent || !valid) && FLAGS_whisper_client_check) {
     cvm::log(cvm::ERROR, "Failed mcm dwriteback for address : {:#x} , cycle : {}\n", m_mcmi_writeback.addr, m_mcmi_writeback.cycle);
     return;
   }
@@ -585,6 +640,8 @@ void mcmi::process_ncio_fetches(const rv_tester_transactions::cosim::m_rvfi<>& m
 
 void mcmi::process(const rv_tester_transactions::cosim::m_drain<>&) {
   terminated_ = true;
+  if (imsic_bypass_unrouted_count_)
+    cvm::log(cvm::MEDIUM, "[mcmi id{}] IMSIC bypasses not bracketed: {}\n", id_, imsic_bypass_unrouted_count_);
 }
 
 void mcmi::process(const rv_tester::terminate_called_mem_checks&) {

@@ -18,6 +18,7 @@
 
 #include "src/cosim/bridge/bridge.h"
 #include "rv_tester_structs.h"
+#include "device_address_map/device_address_map.h"
 
 class mcmi {
 
@@ -74,6 +75,8 @@ private:
   bool sc_failed(mem_t& write);
   void process_amo(mem_t& read);
   static bool bypass_pokes_cache(const mem_t& m);
+  cvm::topology::loc_t imsic_bypass_destination(const imsic_file_target_t& target) const;
+  void issue_bypass(hart_id_t hart, mem_t& m);
   void amo_modify_write_data(amo_op op, uint64_t& read_data, uint64_t& write_data, uint8_t size);
   void process_ncio_fetches(const rv_tester_transactions::cosim::m_rvfi<>& m_rvfi);
 
@@ -146,6 +149,7 @@ private:
   std::unordered_map<uint64_t, uint64_t> vec_cmode_tags_;
   uint64_t vec_cmode_first_tag_ = 0;
   uint64_t vec_cmode_pc_addr_ = 0;
+  uint64_t imsic_bypass_unrouted_count_ = 0;
 };
 
 // Template implementation for process_split_memory_accesses

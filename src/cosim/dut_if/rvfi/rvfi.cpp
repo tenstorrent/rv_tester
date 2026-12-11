@@ -98,7 +98,8 @@ void rvfi::configure() {
       rv_tester_transactions::cosim::m_mtime<>,
       rv_tester_transactions::cosim::m_imsic_msi<>,
       rv_tester_transactions::cosim::m_debug<>,
-      bridge::error_loc>(loc_);
+      bridge::error_loc,
+      bridge::imsic_bypass_bracket>(loc_);
 
   connect<rv_tester::terminate_called_mem_checks>(cvm::topology::get_from_type("PLATFORM", 0));
 
@@ -315,8 +316,10 @@ void rvfi::process(const rv_tester_transactions::cosim::m_trap<>& m_trap) {
         vec_cmode_mem_errors_[vec_cmode_first_tag_] = true;
       }
     }
+    // Patch-mode RVFI records are retagged with patch_mode_first_tag_; bridge tag matching uses the same tag space
+    const uint64_t excp_vec_cmode_tag = patch_mode_ && FLAGS_patch_mode_tag_override ? patch_mode_first_tag_ : vec_cmode_first_tag_;
     if (FLAGS_cosim)
-      bridge_->process_dut_excp(id_, m_trap.cause, m_trap.order, vec_cmode_first_tag_);
+      bridge_->process_dut_excp(id_, m_trap.cause, m_trap.order, excp_vec_cmode_tag);
   }
 }
 
@@ -446,6 +449,13 @@ void rvfi::process(const rv_tester_transactions::cosim::m_imsic_msi<>& m_imsic_m
     return;
 
   bridge_->process_dut_imsic_msi(id_, mem);
+}
+
+void rvfi::process(const bridge::imsic_bypass_bracket& bracket) {
+  if (terminated_ || in_reset_ || !FLAGS_cosim || !bridge_)
+    return;
+
+  bridge_->process_imsic_bypass_bracket(id_, bracket);
 }
 
 void rvfi::process(const rv_tester_transactions::cosim::m_debug<>& m_debug) {

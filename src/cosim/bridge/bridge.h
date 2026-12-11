@@ -6,6 +6,7 @@
 #include <string>
 #include <chrono>
 #include <algorithm>
+#include <array>
 #include <iomanip>
 #include <vector>
 #include <map>
@@ -36,6 +37,15 @@ private:
 
 public:
   struct error_loc {};
+  // Raised at the destination hart's location around an MCM bypass to its IMSIC file.
+  struct imsic_bypass_bracket {
+    enum class phase_e {
+      capture,
+      evaluate,
+    };
+    phase_e phase = phase_e::capture;
+    uint64_t cycle = 0;
+  };
 
   bridge(int num_harts, int xlen, int vlen, cvm::topology::loc_t loc, unsigned id);
   ~bridge();
@@ -79,6 +89,7 @@ public:
   virtual void process_dut_timer(hart_id_t hart, rv_intr_t& i) override;
   virtual void process_dut_mtip(hart_id_t hart, uint64_t cycle, bool mtip, bool intr_during_ucode) override;
   virtual void process_dut_imsic_msi(hart_id_t hart, mem_t& m) override;
+  void process_imsic_bypass_bracket(hart_id_t hart, const imsic_bypass_bracket& bracket);
 
   // Debug mode
   virtual void enter_debug_mode(rv_debug_t& d) override;
@@ -165,6 +176,7 @@ private:
   bool is_custom_csr(uint64_t addr);
   bool is_csr_allowlist(uint64_t addr);
   bool is_csr_allowlist(const std::string& csr_name);
+  bool in_resynch_csr_defaults(const std::string& csr_name) const;
   bool is_mtimecmp_mmr(uint64_t addr);
   bool is_mtime_mmr(uint64_t addr);
   void peek_resource(hart_id_t hart, char resource, uint64_t addr, uint64_t& data);
@@ -176,6 +188,7 @@ private:
 
   // Process pre/post-step
   void pre_step_exception_poke(hart_id_t hart, const rv_instr_t& d);
+  void pre_step_vec_cmode_bus_error_poke(hart_id_t hart, const rv_instr_t& d);
   void issue_whisper_mcm_read(hart_id_t hart, const mem_t& m, bool cache);
   void skip_mcm_read_data_check_for_fault(uint64_t tag, uint64_t addr, unsigned size);
   void pre_step_lrsc_poke(hart_id_t hart, const rv_instr_t& d);
@@ -196,6 +209,9 @@ private:
 
   std::string to_string(rv_intr_t& i);
   void process_imsic_msi(hart_id_t hart, const mem_t& m);
+  void release_imsic_bypass_hold(const mem_t& m);
+  void release_imsic_bypass_hold_on_take(uint64_t cycle, uint64_t cause);
+  std::string imsic_bypass_hold_age(size_t cause, uint64_t cycle) const;
   void poke_non_standard_interrupt(hart_id_t hart, uint64_t cycle, std::bitset<64> non_std_mip_bits, bool intr_during_ucode);
   bool check_and_defer_interrupt(hart_id_t hart, uint64_t time, std::bitset<64> mip, bool intr_during_ucode = false);
   void check_interrupt(hart_id_t hart, uint64_t cycle, bool& taken, uint64_t& cause, bool& virt_mode);
@@ -247,38 +263,14 @@ private:
   void resynch(hart_id_t hart, const rv_instr_t& d);
   std::string get_nth_word(const std::string& s, int n);
   bool hyp_enabled() { return (get_csr(id_, src_t::dut, misa.address) & 0x80) == 0x80; }
+  void poke_custom_hypervisor_fields(hart_id_t hart, uint64_t cycle, uint64_t addr, uint64_t field_mask, uint64_t field_value);
   bool may_peek_csr(uint64_t& csr_data, uint64_t csr_addr);
   void check_mip_change(std::bitset<64>& mip_prev, std::bitset<64> mip_new, bool seip_prev = false, bool seip_new = false, bool consider_seip = false);
 
 private:
   const uint64_t sc_slice_base_;
 
-  // CSRs where some bits are masked by misa.H
-  std::map<uint64_t, std::string> hypervisor_masked_csr_map_ = {
-      {0x300, "mstatus"},
-      {0x302, "medeleg"},
-      {0x303, "mideleg"},
-      {0x344, "mip"},
-      {0x309, "mvip"},
-      {0x304, "mie"},
-      {0x244, "sip"},
-      // {0x60A, "henvcfg"},  // henvcfg will be disabled when misa.H is zero
-      // {0x244, "vsip"},     // vsip will be disabled when misa.H is zero
-      {0x30C, "mstateen0"},
-      // {0x60C, "hstateen0"}, // RVDE-24897 - whisper retains the value of hstateen even when misa.H is zero
-      {0x10C, "sstateen0"}};
-
-  // Bit masks for fields that are masked by misa.H in each CSR
-  std::map<uint64_t, uint64_t> hypervisor_mask_map_ = {
-      {0x300, 0x0000000300000000}, // mstatus: MPV(39), GVA(38)
-      {0x302, 0x00000000000F1000}, // medeleg: medeleg_3(23:20), medeleg_masked_0(10)
-      {0x303, 0x0000000000001444}, // mideleg: SGEIP(12), VSEIP(10), VSTIP(6), VSSIP(2)
-      {0x344, 0x0000000000001444}, // mip: SGEIP(12), VSEIP(10), VSTIP(6), VSSIP(2)
-      {0x304, 0x0000000000001444}, // mie: SGEIE(12), VSEIE(10), VSTIE(6), VSSIE(2)
-      {0x244, 0x0000000000001444}, // sip: same as mip (alias)
-      {0x30C, 0x0000000000000000}, // mstateen0: no H-masked fields
-      {0x10C, 0x0000000000000000}  // sstateen0: no H-masked fields
-  };
+  std::map<uint64_t, uint64_t> hypervisor_mask_map_;
 
   std::map<uint64_t, std::string> hypervisor_csr_map_ = {
       {0x600, "hstatus"},    // Hypervisor status register -
@@ -484,6 +476,21 @@ private:
   bool iss_insn_recorded_ = false; // set by update_whisper_state, valid only for the retire in flight
 
   std::bitset<64> intr_during_ucode_ = 0;
+  // External causes raised in Whisper by an IMSIC bypass at fabric Comp, held
+  // deferred until the DUT receives the MSI or takes the cause.
+  std::bitset<64> imsic_bypass_held_mip_ = 0;
+  std::bitset<64> imsic_bypass_mip_before_ = 0;
+  bool imsic_bypass_seip_before_ = false;
+  struct imsic_bypass_hold_origin_t {
+    uint64_t cycle = 0;
+    uint64_t retire = 0;
+  };
+  std::array<imsic_bypass_hold_origin_t, 64> imsic_bypass_hold_origin_{};
+  uint64_t retire_count_ = 0;
+  uint64_t imsic_bypass_bracket_count_ = 0;
+  uint64_t imsic_bypass_hold_armed_count_ = 0;
+  uint64_t imsic_bypass_hold_msi_release_count_ = 0;
+  uint64_t imsic_bypass_hold_taken_release_count_ = 0;
   std::bitset<64> trap_restored_mip_ = 0;
   bool trap_restore_at_patch_exit_ = false;
   rv_intr_t timer_state_{};

@@ -72,7 +72,9 @@ DEFINE_bool(flags_check, true, "Enable cosim checks on fflags");
 DEFINE_uint64(max_cycle, 10000000, "Max cycle limit to terminate the sim");
 DEFINE_int32(debug_excp_mcause, 24, "MCAUSE value for debug exception");
 DEFINE_bool(whisper_client_check, true, "Removing Whisper API client checks");
+DEFINE_bool(mcm_restore_dropped_drain, true, "Keep whisper memory unchanged for a merge-buffer drain whose stores were dropped");
 DEFINE_bool(hyp_save_restore_en, true, "Save/restore hypervisor masked CSRs on misa.H transition");
+DEFINE_string(hyp_masked_csr, "", "CSRs saved/restored on misa.H transition with their misa.H masked fields. Format: addr:mask,addr:mask");
 DEFINE_bool(translation_check, false, "Do VA-PA translation check");
 DEFINE_bool(emulate_debug_mode, true, "Emulate debug mode by forcing whisper to be in sync with DUT");
 DEFINE_bool(delay_satp_update, false, "Delay satp update till next sfence.vma");
@@ -295,6 +297,9 @@ void bridge::reset(bool rebuild_whisper) {
     cosim_remap_opcode_ = parser::parse_input(FLAGS_cosim_remap_opcode, parser::type_tag<parser::map<uint32_t, uint32_t>>{});
     cosim_remap_opcode_enabled_ = true;
   }
+  hypervisor_mask_map_.clear();
+  for (const auto& [addr, field_mask] : parser::parse_input(FLAGS_hyp_masked_csr, parser::type_tag<parser::map<uint64_t, uint64_t>>{}))
+    hypervisor_mask_map_[addr] = field_mask;
 }
 
 void bridge::store_cbo_inv_addr(const uint64_t& payload) {
@@ -332,6 +337,16 @@ void bridge::csr_init() {
       csr_cac_.Step(id_, false);
     }
   }
+}
+
+void bridge::poke_custom_hypervisor_fields(hart_id_t hart, uint64_t cycle, uint64_t addr, uint64_t field_mask, uint64_t field_value) {
+  uint64_t iss_value = 0;
+  peek_resource(hart, 'c', addr, iss_value);
+  iss_value = (iss_value & ~field_mask) | (field_value & field_mask);
+  poke_resource(hart, cycle, 'c', addr, iss_value);
+  update_csr(hart, src_t::iss, addr, iss_value, field_mask, false, false);
+  update_csr(hart, src_t::dut, addr, iss_value, field_mask, false, false);
+  bridge_log(cvm::MEDIUM, "<{}> misa.H gated fields {:#x} of custom CSR {:#x} set to {:#x}, ISS: {:#x}\n", cycle, field_mask, addr, field_value & field_mask, iss_value);
 }
 
 void bridge::process_compare_gp_regs(hart_id_t hart, uint64_t cycle, const std::array<std::uint64_t, 32>& array) {
@@ -878,15 +893,18 @@ void bridge::process_dut_instr_group_retire(hart_id_t hart, rv_instr_group_t& d)
   if (status != "")
     bridge_log(cac_status_verbosity, "CSR {}", status);
 
+  // A CSR resynch excuses only the group compared right after it.
+  const bool resynch_csr = resynch_csr_;
+  resynch_csr_ = false;
+
   // error on mismatch
   if (!csr_cac_.GetStatus(hart)) {
     std::string csr, dut, iss;
     csr_cac_.GetResourceStr(hart, csr, dut, iss);
     csr = get_csr_name(csr.substr(2));
     csr_cac_.ResetStatus(hart);
-    if (resynch_csr_) {
+    if (resynch_csr) {
       bridge_log(cvm::MEDIUM, "<{}> CSR HW Resynch: Reason=[csr_sw_resynch?]\n", d.cycle);
-      resynch_csr_ = false;
     } else {
       for (const auto& token_csr : cosim_resynch_csr_defaults) {
         if (csr.find(token_csr) != std::string::npos) {
@@ -1075,7 +1093,30 @@ void bridge::issue_whisper_mcm_read(hart_id_t hart, const mem_t& m, bool cache) 
              m.cycle, valid, m.tag, m.pa, m.size, m.data);
 }
 
+void bridge::pre_step_vec_cmode_bus_error_poke(hart_id_t hart, const rv_instr_t& d) {
+  if (!d.mem_read.error)
+    return;
+
+  const auto vl_write = std::find_if(d.csr.begin(), d.csr.end(), [](const csr_t& c) { return c.valid && c.csr_addr == vl.address; });
+  if (vl_write == d.csr.end() || vl_write->csr_wdata == 0)
+    return;
+
+  const unsigned fault_elem_ix = vl_write->csr_wdata;
+  bool valid;
+  bridge_log(cvm::MEDIUM, "<{}> Inject vec cmode fault-only-first bus error with code={} elem_ix={}\n", d.cycle, static_cast<uint64_t>(LD_ACCESS_FAULT), fault_elem_ix);
+  if ((!cvm::registry::messenger.call<whisperClient<uint64_t>::whisperInjectExceptionRPC>(cvm::topology::get_from_hierarchy("TOP.PLATFORM.WHISPER_CLIENT", 0),
+                                                                                          hart, true, LD_ACCESS_FAULT, fault_elem_ix, 0, valid) ||
+       !valid) &&
+      FLAGS_whisper_client_check) {
+    error("Hart {}: Failed whisper API InjectException\n", hart);
+  }
+}
+
 void bridge::pre_step_exception_poke(hart_id_t hart, const rv_instr_t& d) {
+  if (d.excp && (d.ecause == CUSTOM_VEC_CMODE || d.ecause == CUSTOM_MC2_VEC_CMODE)) {
+    pre_step_vec_cmode_bus_error_poke(hart, d);
+    return;
+  }
   const bool load_bus_error = d.mem_read.error && d.mem_read.valid && !d.mem_write.valid;
   const bool pending_load_fault = (d.tag == prev_dut_trap_order_ && prev_dut_trap_cause_ == LD_ACCESS_FAULT);
   if (!d.excp && !load_bus_error && !d.pc.error && !pending_load_fault)
@@ -1085,11 +1126,15 @@ void bridge::pre_step_exception_poke(hart_id_t hart, const rv_instr_t& d) {
   if ((load_bus_error || pending_load_fault) && ecause != LD_ACCESS_FAULT)
     ecause = LD_ACCESS_FAULT;
 
+  // The reference model has no source for HARDWARE_ERROR, and an uncorrectable error
+  // on an implicit access (page table walk) is not reported through pc/mem error flags.
+
   bool should_inject = parser::find(cosim_resynch_excp_addr_, ecause, d.trap_addr) ||
                        parser::find(cosim_resynch_excp_, ecause) ||
                        d.pc.error ||
                        d.mem_read.error ||
-                       pending_load_fault;
+                       pending_load_fault ||
+                       (d.excp && ecause == HARDWARE_ERROR);
 
   if (!should_inject)
     return;
@@ -1191,6 +1236,7 @@ void bridge::pre_step_nmi_check(hart_id_t hart, const rv_instr_t& d, whisper_sta
 }
 
 void bridge::pre_step_interrupt_process(hart_id_t hart, const rv_instr_t& d) {
+  ++retire_count_;
   // Set mip ages for resynch cases
   if (prev_hw_mip_ != hw_mip_)
     hw_mip_age_ = 0;
@@ -1226,6 +1272,7 @@ void bridge::pre_step_interrupt_process(hart_id_t hart, const rv_instr_t& d) {
   if (d.intr) {
     uint64_t dut_intr_bit = d.icause + (d.virt_mode ? 1 : 0);
     intr_during_ucode_.reset(dut_intr_bit);
+    release_imsic_bypass_hold_on_take(d.cycle, dut_intr_bit);
     std::bitset<64> keep_deferred = intr_during_ucode_ | mip_changed_since_last_step_;
     keep_deferred.reset(dut_intr_bit);
     mip_changed_since_last_step_.reset();
@@ -1345,6 +1392,7 @@ void bridge::pre_step_patch_exit_trap_select(hart_id_t hart, const rv_instr_t& d
   } else {
     uint64_t intr_bit = check_intr_at_patch_cause_ + (check_intr_at_patch_virt_ ? 1 : 0);
     defer_mip &= ~(uint64_t{1} << intr_bit);
+    release_imsic_bypass_hold_on_take(d.cycle, intr_bit);
   }
 
   bridge_log(cvm::MEDIUM, "<{}> Patch exit: Whisper step must take the DUT entry trap (nmi={} ncause={} intr={} icause={} virt={}) defer_mip={:#x} defer_nmi={:#x}\n",
@@ -1945,6 +1993,10 @@ void bridge::update_regs(hart_id_t hart, const rv_instr_t& d) {
                   bool valid = false;
                   uint64_t peek_value = 0;
                   uint64_t poke_value = 0;
+                  if (is_custom_csr(addr)) { // whisper is not aware that this reg + these bits are Hypervisor dependent, so do it manually
+                    poke_custom_hypervisor_fields(hart, d.cycle, addr, hypervisor_mask_map_[addr], value);
+                    continue;
+                  }
                   if (addr == mip.address || addr == mvip.address) {
                     if (addr == mvip.address)
                       continue;
@@ -1988,8 +2040,11 @@ void bridge::update_regs(hart_id_t hart, const rv_instr_t& d) {
             if (misa_h_) {
               // Save CSR values to the temporary map when misa.H becomes zero, rvde-20315
               if (FLAGS_hyp_save_restore_en) {
-                for (const auto& [addr, value] : hypervisor_masked_csr_map_) {
-                  if (addr == mip.address)
+                for (const auto& [addr, field_mask] : hypervisor_mask_map_) {
+                  if (is_custom_csr(addr)) {
+                    peek_resource(hart, 'c', addr, hypervisor_masked_csrs_[addr]);
+                    poke_custom_hypervisor_fields(hart, d.cycle, addr, field_mask, 0);
+                  } else if (addr == mip.address)
                     hypervisor_masked_csrs_[addr] = tmp_mip_latest_.to_ullong();
                   else
                     hypervisor_masked_csrs_[addr] = get_csr(id_, src_t::dut, addr);
@@ -2004,8 +2059,13 @@ void bridge::update_regs(hart_id_t hart, const rv_instr_t& d) {
           }
         }
       }
-      if ((hypervisor_masked_csr_map_.find(c.csr_addr) != hypervisor_masked_csr_map_.end())) {
-        hypervisor_masked_csrs_[c.csr_addr] = (data & modify_csr_mask(hart, c.csr_addr, c.csr_wdata, c.csr_wmask)) | (hypervisor_masked_csrs_[c.csr_addr] & ~modify_csr_mask(hart, c.csr_addr, c.csr_wdata, c.csr_wmask)) | (hypervisor_masked_csrs_[c.csr_addr] & hypervisor_mask_map_[c.csr_addr]);
+      if ((hypervisor_mask_map_.find(c.csr_addr) != hypervisor_mask_map_.end())) {
+        uint64_t saved_mask = modify_csr_mask(hart, c.csr_addr, c.csr_wdata, c.csr_wmask);
+        if (!misa_h_ && FLAGS_hyp_save_restore_en && is_custom_csr(c.csr_addr)) {
+          saved_mask &= ~hypervisor_mask_map_[c.csr_addr];
+          poke_custom_hypervisor_fields(hart, d.cycle, c.csr_addr, hypervisor_mask_map_[c.csr_addr], 0);
+        }
+        hypervisor_masked_csrs_[c.csr_addr] = (data & saved_mask) | (hypervisor_masked_csrs_[c.csr_addr] & ~saved_mask) | (hypervisor_masked_csrs_[c.csr_addr] & hypervisor_mask_map_[c.csr_addr]);
       }
     }
   }
@@ -2815,11 +2875,41 @@ void bridge::process_dut_mcm_write(hart_id_t hart, mem_cl_t& m) {
   for (unsigned i = 0; i < 64; i++) {
     data[i] = (uint8_t)((m.data >> (i * 8)) & std::bitset<512>(0xff)).to_ulong();
   }
+  // A dropped drain discards its stores, so the line must keep its pre-drain
+  // value in whisper after the merge-buffer bookkeeping.
+  const bool restore_line = m.dropped && FLAGS_mcm_restore_dropped_drain;
+  std::vector<std::pair<uint64_t, uint64_t>> saved_dwords;
+  if (restore_line) {
+    for (unsigned dw = 0; dw < 8; dw++) {
+      if (((m.mask >> (dw * 8)) & 0xff) == 0)
+        continue;
+      uint64_t addr = m.pa + dw * 8;
+      uint64_t value = 0;
+      bool peek_valid = false;
+      if ((!cvm::registry::messenger.call<whisperClient<uint64_t>::whisperPeekRPC>(cvm::topology::get_from_hierarchy("TOP.PLATFORM.WHISPER_CLIENT", 0), hart, 'm', addr, value, peek_valid) || !peek_valid) && FLAGS_whisper_client_check) {
+        error("Hart {}: Failed to peek memory {:#x} before dropped mcm store drain\n", hart, addr);
+        return;
+      }
+      saved_dwords.emplace_back(addr, value);
+    }
+  }
+
   bool valid = false;
   if ((!cvm::registry::messenger.call<whisperClient<uint64_t>::whisperMcmWriteRPC>(cvm::topology::get_from_hierarchy("TOP.PLATFORM.WHISPER_CLIENT", 0), hart, m.cycle, m.pa, 64, data, m.mask, m.error, valid) || !valid) && FLAGS_whisper_client_check) {
     error("Hart {}: Failed mcm store drain\n", hart);
     return;
   }
+
+  for (const auto& [addr, value] : saved_dwords) {
+    bool poke_valid = false;
+    if ((!cvm::registry::messenger.call<whisperClient<uint64_t>::whisperPokeMemRPC>(cvm::topology::get_from_hierarchy("TOP.PLATFORM.WHISPER_CLIENT", 0), hart, m.cycle, 'm', addr, 8, value, true, false, poke_valid) || !poke_valid) && FLAGS_whisper_client_check) {
+      error("Hart {}: Failed to restore memory {:#x} after dropped mcm store drain\n", hart, addr);
+      return;
+    }
+  }
+  if (restore_line)
+    bridge_log(cvm::MEDIUM, "<{}> mcm_write dropped, whisper line restored [addr={:#x}, mask={:016x}, dwords={}]\n",
+               m.cycle, m.pa, m.mask, saved_dwords.size());
 
   std::string log_str = fmt::format("<{}> mcm_write [valid={}, addr={:#x}, mask={:016x}, error={}, data=", m.cycle, valid, m.pa, m.mask, m.error);
   for (int i = 63; i >= 0; i--)
@@ -3061,8 +3151,10 @@ void bridge::process_dut_interrupt(hart_id_t hart, rv_intr_t& i) {
   if (i.mip_set[buserr_bit] || i.mip_set[C_HWAI] || i.mip_set[LO_PRI_RASI] || i.mip_set[HI_PRI_RASI] || i.mip_set[C_ENTROPY]) {
     bridge_log(cvm::MEDIUM, "<{}> Local interrupt set: mip={} buserr_bit={}\n", i.cycle, to_string(i), buserr_bit);
 
-    std::bitset<64> non_std_mip_bits = i.mip_set[buserr_bit] << buserr_bit | i.mip_set[C_HWAI] << C_HWAI |
-                                       static_cast<uint64_t>(i.mip_set[LO_PRI_RASI]) << LO_PRI_RASI | static_cast<uint64_t>(i.mip_set[HI_PRI_RASI]) << HI_PRI_RASI | static_cast<uint64_t>(i.mip_set[C_ENTROPY]) << C_ENTROPY;
+    std::bitset<64> non_std_mip_bits = 0;
+    for (const size_t bit : std::array<size_t, 5>{buserr_bit, C_HWAI, LO_PRI_RASI, HI_PRI_RASI, C_ENTROPY}) {
+      non_std_mip_bits[bit] = i.mip_set[bit];
+    }
     poke_non_standard_interrupt(hart, i.cycle, non_std_mip_bits, i.intr_during_ucode);
   }
 }
@@ -3144,7 +3236,94 @@ void bridge::poke_non_standard_interrupt(hart_id_t hart, uint64_t cycle, std::bi
 
 void bridge::process_dut_imsic_msi(hart_id_t hart, mem_t& m) {
   msi_.push_back(m);
+  release_imsic_bypass_hold(m);
   process_imsic_msi(hart, m);
+}
+
+void bridge::process_imsic_bypass_bracket(hart_id_t hart, const imsic_bypass_bracket& bracket) {
+  if (bracket.phase == imsic_bypass_bracket::phase_e::capture) {
+    peek_seip(hart, bracket.cycle, imsic_bypass_seip_before_);
+    peek_mip(hart, bracket.cycle, imsic_bypass_mip_before_);
+    return;
+  }
+
+  ++imsic_bypass_bracket_count_;
+  std::bitset<64> w_mip;
+  bool w_seip;
+  peek_mip(hart, bracket.cycle, w_mip);
+  peek_seip(hart, bracket.cycle, w_seip);
+  check_mip_change(imsic_bypass_mip_before_, w_mip, imsic_bypass_seip_before_, w_seip, true);
+  e_mip_ = (w_mip[MEI] << MEI) | ((w_mip[SEI] | w_seip) << SEI) | (w_mip[VSEI] << VSEI) | (w_mip[SGEI] << SGEI);
+  bridge_log(cvm::MEDIUM, "<{}> IMSIC bypass: mip[MEI]={} mip[SEI]={} seip={}\n", bracket.cycle, w_mip[MEI], w_mip[SEI], w_seip);
+
+  mip_ |= e_mip_;
+  tmp_mip_prev_ = imsic_bypass_mip_before_;
+  tmp_mip_prev_ |= (uint64_t{imsic_bypass_seip_before_} << SEI);
+  tmp_mip_latest_ = (tmp_mip_prev_ | e_mip_);
+
+  // Armed from the observed rise: a write the device ignores raises nothing and
+  // is followed by no MSI to release it.
+  const std::bitset<64> raised = e_mip_ & ~tmp_mip_prev_;
+  for (size_t cause = 0; cause < raised.size(); ++cause) {
+    if (raised.test(cause) && !imsic_bypass_held_mip_.test(cause))
+      imsic_bypass_hold_origin_[cause] = {bracket.cycle, retire_count_};
+  }
+  imsic_bypass_held_mip_ |= raised;
+  imsic_bypass_hold_armed_count_ += raised.count();
+  if (raised.any())
+    bridge_log(cvm::MEDIUM, "<{}> IMSIC bypass: holding {:#x} until MSI delivery\n", bracket.cycle, raised.to_ullong());
+
+  const bool changed = (imsic_bypass_seip_before_ != w_seip) || (imsic_bypass_mip_before_.to_ullong() != w_mip.to_ullong());
+  const bool deferred = changed && check_and_defer_interrupt(hart, bracket.cycle, mip_, false);
+  // A held cause is deferred even while Whisper cannot take it yet, so a later
+  // enable does not let Whisper lead the DUT.
+  if (raised.any() && !deferred) {
+    uint64_t w_defer_mip = 0;
+    peek_deferred_interrupts(hart, w_defer_mip);
+    defer_interrupt(hart, bracket.cycle, w_defer_mip);
+  }
+}
+
+void bridge::release_imsic_bypass_hold(const mem_t& m) {
+  if (imsic_bypass_held_mip_.none())
+    return;
+
+  const std::bitset<64> m_file_causes = std::bitset<64>{}.set(MEI);
+  const std::bitset<64> s_file_causes = std::bitset<64>{}.set(SEI).set(VSEI).set(SGEI);
+  const auto target = decode_imsic_addr(m.pa, FLAGS_pa_mask);
+  std::bitset<64> file_causes = m_file_causes | s_file_causes;
+  if (target)
+    file_causes = target->machine ? m_file_causes : s_file_causes;
+
+  const std::bitset<64> released = imsic_bypass_held_mip_ & file_causes;
+  if (released.none())
+    return;
+  imsic_bypass_held_mip_ &= ~released;
+  imsic_bypass_hold_msi_release_count_ += released.count();
+  // The DUT observes the cause at MSI delivery, so the release is recorded as a
+  // change at this point and the per-step rules hold it from here.
+  mip_changed_since_last_step_ |= released;
+  if (m.intr_during_ucode)
+    intr_during_ucode_ |= released;
+  for (size_t cause = 0; cause < released.size(); ++cause) {
+    if (released.test(cause))
+      bridge_log(cvm::MEDIUM, "<{}> IMSIC MSI: releasing held {} after {}\n", m.cycle, intr_name(cause), imsic_bypass_hold_age(cause, m.cycle));
+  }
+}
+
+std::string bridge::imsic_bypass_hold_age(size_t cause, uint64_t cycle) const {
+  const auto& origin = imsic_bypass_hold_origin_[cause];
+  return fmt::format("{} cycles, {} retires", static_cast<int64_t>(cycle) - static_cast<int64_t>(origin.cycle), retire_count_ - origin.retire);
+}
+
+// Reached with a cause still held only when the MSI arrived ahead of the
+// issuer's Comp bypass, so the MSI release did not run for it.
+void bridge::release_imsic_bypass_hold_on_take(uint64_t cycle, uint64_t cause) {
+  if (cause >= 64 || !imsic_bypass_held_mip_.test(cause))
+    return;
+  imsic_bypass_held_mip_.reset(cause);
+  ++imsic_bypass_hold_taken_release_count_;
+  bridge_log(cvm::MEDIUM, "<{}> IMSIC bypass: held {} released because the DUT took it, not by MSI delivery, after {}\n", cycle, intr_name(cause), imsic_bypass_hold_age(cause, cycle));
 }
 
 void bridge::process_imsic_msi(hart_id_t hart, const mem_t& m) {
@@ -3250,6 +3429,9 @@ bool bridge::check_and_defer_interrupt(hart_id_t hart, uint64_t time, std::bitse
 }
 
 void bridge::defer_interrupt(hart_id_t hart, uint64_t cycle, uint64_t mip) {
+  // Applied here rather than at each caller: several callers replace the whole
+  // mask, including the post-step reset after a partial deferral.
+  mip |= imsic_bypass_held_mip_.to_ullong();
   bridge_log(cvm::MEDIUM, "<{}> Defer interrupt: mip={:#x}\n", cycle, mip);
 
   bool valid;
@@ -3594,6 +3776,14 @@ bool bridge::is_csr_allowlist(const std::string& csr_name) {
   return (csr_name.find("c_misa") != std::string::npos);
 }
 
+bool bridge::in_resynch_csr_defaults(const std::string& csr_name) const {
+  for (const auto& token_csr : cosim_resynch_csr_defaults) {
+    if (csr_name.find(token_csr) != std::string::npos)
+      return true;
+  }
+  return false;
+}
+
 bool bridge::is_mtimecmp_mmr(uint64_t addr) {
   return (addr == (mtimecmp_mmr() + (id_ * 8)));
 }
@@ -3606,7 +3796,7 @@ void bridge::update_csr(hart_id_t hart, src_t src, uint64_t addr, uint64_t data,
 
   bool check = false;
   if (auto* csr = CSR::find_csr_by_address(static_cast<std::uint16_t>(addr)); csr && csr->cac_check)
-    check = check_en;
+    check = check_en && !in_resynch_csr_defaults(csr->name);
 
   resource_id_t csr_resource = resource_id_t{
       .resource = resource_t::csr_reg,
@@ -3757,6 +3947,16 @@ void bridge::report_metrics() {
   if (metrics_reported_)
     return;
   metrics_reported_ = true;
+  // A test can end between the Comp and the MSI, so a residual hold is reported
+  // without an error.
+  print(cvm::MEDIUM, "IMSIC bypass summary: brackets={} holds_armed={} released_by_msi={} released_by_take={} residual_held={:#x}\n",
+        imsic_bypass_bracket_count_, imsic_bypass_hold_armed_count_, imsic_bypass_hold_msi_release_count_,
+        imsic_bypass_hold_taken_release_count_, imsic_bypass_held_mip_.to_ullong());
+  for (size_t cause = 0; cause < imsic_bypass_held_mip_.size(); ++cause) {
+    if (imsic_bypass_held_mip_.test(cause))
+      print(cvm::MEDIUM, "IMSIC bypass residual hold: {} armed at cycle {}, {} retires before termination\n", intr_name(cause),
+            imsic_bypass_hold_origin_[cause].cycle, retire_count_ - imsic_bypass_hold_origin_[cause].retire);
+  }
   if (!cvm::registry::messenger.call<whisperClient<uint64_t>::whisperConnectedRPC>(cvm::topology::get_from_hierarchy("TOP.PLATFORM.WHISPER_CLIENT", 0)))
     return;
 

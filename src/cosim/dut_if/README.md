@@ -8,7 +8,7 @@ The DUT-facing capture layer. These components subscribe to transactions emitted
 
 ## rvfi/ — RISC-V Formal Interface
 
-Captures the per-instruction architectural trace. The `rvfi` class subscribes to `m_rvfi`, `m_steps`, `m_trap`, `m_gp_regs`, `m_fp_regs`, `m_vc_regs`, `m_core_nmi`, `m_interrupt_pend`, `m_mtip`, `m_mtime`, `m_imsic_msi`, `m_debug`, `m_csri`, `m_mhpm_counter_ovf`, and reset/disable-checks messages.
+Captures the per-instruction architectural trace. The `rvfi` class subscribes to `m_rvfi`, `m_steps`, `m_trap`, `m_gp_regs`, `m_fp_regs`, `m_vc_regs`, `m_core_nmi`, `m_interrupt_pend`, `m_mtip`, `m_mtime`, `m_imsic_msi`, `m_debug`, `m_csri`, `m_mhpm_counter_ovf`, and reset/disable-checks messages. It also receives `bridge::imsic_bypass_bracket`, which it routes to the destination hart's bridge.
 
 Its main job is to assemble a complete retired instruction:
 
@@ -31,5 +31,6 @@ Responsibilities:
 - Reconstruct split / non-consecutive accesses from a byte mask (`process_split_memory_accesses`, `process_memory_access`) so vector and masked accesses map back to contiguous ranges.
 - Model atomics: `process_amo()` / `amo_modify_write_data()` / `amo_arithmetic()` compute the expected AMO result, and `sc_failed()` tracks store-conditional success/failure.
 - Track in-flight ifetch requests, AMO writes, and SC results/bypasses, and coordinate NCIO fetch transitions with the RVFI stream.
+- Bracket a store bypass whose address decodes to an IMSIC interrupt file with a capture and an evaluate signal to that file's hart, so the destination bridge can observe its own `mip` across the poke. A bypass to any other address is unchanged.
 
 Files: `mcmi.h`, `mcmi.cpp`.

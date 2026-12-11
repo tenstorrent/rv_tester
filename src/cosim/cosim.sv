@@ -156,6 +156,12 @@ module cosim
       input  logic [51:0]      flush_cl_addr,
       input  logic [1:0]       writeback_cl_valid,
       input  logic [51:0]      writeback_cl_addr[1:0],
+      // RTL line written out with the writeback; writeback_cl_mask selects its
+      // bytes (0 when no data is given), writeback_cl_retained marks a line the
+      // RTL keeps cached above the level that wrote it back
+      input  logic [511:0]     writeback_cl_data[1:0],
+      input  logic [63:0]      writeback_cl_mask[1:0],
+      input  logic [1:0]       writeback_cl_retained,
       input  logic [1:0]       dfetch_cl_valid,
       input  logic [51:0]      dfetch_cl_addr[1:0],
       `RV_TESTER_TRANSACTIONS_COSIM_OUTPUT_PORTS
@@ -1444,6 +1450,9 @@ end
     assign m_mcmi_writebacks[n].data.location = location;
     assign m_mcmi_writebacks[n].data.cycle = writeback_cl_valid[n] ? clocks : '0;
     assign m_mcmi_writebacks[n].data.addr = writeback_cl_addr[n];
+    assign m_mcmi_writebacks[n].data.mask = $isunknown(writeback_cl_mask[n]) ? '0 : writeback_cl_mask[n];
+    assign m_mcmi_writebacks[n].data.data = writeback_cl_data[n];
+    assign m_mcmi_writebacks[n].data.retained = (writeback_cl_retained[n] === 1'b1);
   end
 
   // m_mcmi_dfetch
