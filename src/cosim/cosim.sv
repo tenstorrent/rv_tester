@@ -122,6 +122,9 @@ module cosim
       input dut_reset,
       input rvt_reload_d2,
       input timeouts_rescaled,
+      // rv_tester_reset pulse in the tb_clk / clk domain; re-arms the plusarg latches.
+      input sys_reset_tb,
+      input sys_reset_core,
       input logic [63:0] clocks,
       input rule_t [NoAddrRules-1:0] addr_map,
       input rvfi_t [NRET-1:0] rvfi,
@@ -264,6 +267,7 @@ module cosim
   longint unsigned psc_off_low  = '0;
   longint unsigned psc_off_high = '0;
   bit to_host;
+  bit eot_is_tohost;                             // latched is_eot_tohost()
   longint unsigned cosim_period='0;
   int unsigned PSC_period=0;
 
@@ -557,6 +561,14 @@ module cosim
 
   longint unsigned mb;
   int unsigned pls, mds, mcs, mm, dm_id, ax_id;
+  // Read plusargs once per reset window, re-armed on sys_reset / reload (RVBBL-10126).
+  logic mmr_plusargs_read;
+  rv_tester_plusarg_read_once u_mmr_plusargs_read_once (
+    .clk     (clk),
+    .active  (reset || rvt_reload_d2),
+    .rearm   (sys_reset_core || rvt_reload_d2),
+    .do_read (mmr_plusargs_read)
+  );
 
   always_ff @(posedge clk) begin
     if (reset) begin
@@ -582,7 +594,7 @@ module cosim
       mmr_hi_addr <= PA_WIDTH'(mb | (64'(mm) << pls) | (64'(ax_id) << mds) + 64'hFFFF);
       dm_mmr_base <= PA_WIDTH'(mb | (64'(dm_id) << mds) | (64'(mm) << pls));
     end
-    if (reset || rvt_reload_d2) begin
+    if (mmr_plusargs_read) begin
       mb <= cvm_plusargs::get_ulongint("mmr_base_addr");
       pls <= cvm_plusargs::get_uint("priv_level_start_bit");
       mds <= cvm_plusargs::get_uint("mmr_device_id_start_bit");
@@ -820,16 +832,27 @@ end
   end
 
 
+  // Shared by the two tb_clk blocks below; is_eot_tohost() is latched with the plusargs (RVBBL-10126).
+  logic tb_plusargs_read;
+  rv_tester_plusarg_read_once u_tb_plusargs_read_once (
+    .clk     (tb_clk),
+    .active  (reset || rvt_reload_d2),
+    .rearm   (sys_reset_tb || rvt_reload_d2),
+    .do_read (tb_plusargs_read)
+  );
   always @(posedge tb_clk) begin
     if (reset || rvt_reload_d2) begin
       /* verilator lint_off BLKSEQ */
-      rvfi_enabled = (cvm_plusargs::get_bool("rvfi") != '0) & (location != cvm_topology::nil);
-      cache_model_enabled = (cvm_plusargs::get_bool("cache_model_en") != '0);
-      mcm_enabled = (cvm_plusargs::get_bool("mcm") != '0);
-      offline_dpi = (cvm_plusargs::get_bool("offline_dpi") != '0);
-      offline_dpi_test = (cvm_plusargs::get_bool("offline_dpi_test") != '0);
-      to_host = ((is_eot_tohost() == 1) | (eot_addr != '0));
-      poke_mip_timer = (cvm_plusargs::get_bool("poke_mip_timer") != '0);
+      if (tb_plusargs_read) begin
+        rvfi_enabled = (cvm_plusargs::get_bool("rvfi") != '0) & (location != cvm_topology::nil);
+        cache_model_enabled = (cvm_plusargs::get_bool("cache_model_en") != '0);
+        mcm_enabled = (cvm_plusargs::get_bool("mcm") != '0);
+        offline_dpi = (cvm_plusargs::get_bool("offline_dpi") != '0);
+        offline_dpi_test = (cvm_plusargs::get_bool("offline_dpi_test") != '0);
+        eot_is_tohost = (is_eot_tohost() == 1);
+        poke_mip_timer = (cvm_plusargs::get_bool("poke_mip_timer") != '0);
+      end
+      to_host = (eot_is_tohost | (eot_addr != '0));
       terminate.terminate = '0;
       /* verilator lint_on BLKSEQ */
     end
@@ -1657,8 +1680,9 @@ end
     end
   end
 
+  // Re-read on sys_reset_tb: rv_tester_init() rewrites max_cycle, max_instr and num_harts.
   always @(posedge tb_clk) begin
-    if (reset || rvt_reload_d2) begin
+    if (tb_plusargs_read) begin
       /* verilator lint_off BLKSEQ */
       max_stall_cycle <= cvm_plusargs::get_ulongint("max_stall_cycle");
       max_cycle <= cvm_plusargs::get_ulongint("max_cycle");
