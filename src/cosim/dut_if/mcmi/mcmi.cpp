@@ -396,6 +396,7 @@ void mcmi::process(const rv_tester_transactions::cosim::m_mcmi_bypass<>& m_mcmi_
   m.amo = m_mcmi_bypass.amo;
   m.amo_op = m_mcmi_bypass.amo_op;
   m.attr = m_mcmi_bypass.attr;
+  m.error = m_mcmi_bypass.error;
 
   process_memory_access(
       m_mcmi_bypass.addr,
