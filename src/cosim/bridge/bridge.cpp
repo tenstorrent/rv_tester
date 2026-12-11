@@ -1481,12 +1481,29 @@ void bridge::post_step_interrupt_check(hart_id_t hart, const rv_instr_t& d, cons
     }
   }
 
+  // A cause raised during the trap ucode is selectable by the DUT only once the
+  // ucode has retired, and an op picked ahead of that selection retires first.
+  // While Whisper would take such a cause and the DUT mip shows it pending, it
+  // stays deferred with its age: the next DUT interrupt undefers it and
+  // max_pend_intr_age bounds the wait, as for a cause raised after this retire.
+  bool hold_ucode_intr = false;
+  if (intr_partially_deferred_ && intr_during_ucode_.any()) {
+    bool w_intr = false, w_virt_mode = false;
+    uint64_t w_cause = 0;
+    check_interrupt(hart, d.cycle, w_intr, w_cause, w_virt_mode);
+    hold_ucode_intr = w_intr && w_cause < 64 && intr_during_ucode_.test(w_cause) && dut_mip_.test(w_cause);
+    if (hold_ucode_intr)
+      bridge_log(cvm::MEDIUM, "<{}> Whisper cause {} raised during trap ucode, kept deferred until the DUT takes an interrupt\n", d.cycle, intr_name(w_cause));
+  }
+
   // Reset intr_during_ucode_ as Whisper step has been completed
   intr_during_ucode_.reset();
   if (intr_partially_deferred_) {
     intr_partially_deferred_ = false;
-    deferred_intr_age_.clear();
-    defer_interrupt(hart, d.cycle, 0);
+    if (!hold_ucode_intr) {
+      deferred_intr_age_.clear();
+      defer_interrupt(hart, d.cycle, 0);
+    }
   }
 
   if (poke_time_csr_post_step_) {
