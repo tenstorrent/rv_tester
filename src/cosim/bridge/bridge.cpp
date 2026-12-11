@@ -23,6 +23,7 @@
 #include "csr_param.hpp"
 using namespace CSR;
 
+#include <atomic>
 #include <cstring> // strlen
 #include <sstream> // stringstream
 #include <thread>  // std::this_thread::sleep_for
@@ -94,6 +95,11 @@ DEFINE_uint64(bridge_cvm_debug_cycle, 0, "Turn on CVM debug at clock=<n>");
 
 #define log \
   #error "Don't use cvm::log, use print() instead. This will cause errors to be reported to rvfi and stop further cosim checking."
+
+// Whisper holds one time value for all harts and re-evaluates a hart's timer
+// pending bits only on that hart's own time poke or step. The last value poked
+// by any hart's bridge is kept here so each hart can replay it before its next step.
+static std::atomic<uint64_t> shared_whisper_time_csr{0};
 
 static std::vector<uint64_t> create_dword_vec(const std::bitset<256>& input) {
   // Calculate the number of 8-byte chunks needed for the 256-bit input
@@ -1237,6 +1243,9 @@ void bridge::pre_step_nmi_check(hart_id_t hart, const rv_instr_t& d, whisper_sta
 
 void bridge::pre_step_interrupt_process(hart_id_t hart, const rv_instr_t& d) {
   ++retire_count_;
+  // Ahead of the age updates, as for a timer event received before this retire
+  sync_shared_time(hart, d.cycle);
+
   // Set mip ages for resynch cases
   if (prev_hw_mip_ != hw_mip_)
     hw_mip_age_ = 0;
@@ -3190,10 +3199,26 @@ void bridge::poke_time_csr(hart_id_t hart, uint64_t time, uint64_t time_csr, boo
   // Poke time csr to whisper
   // Check mip change and accordingly defer interrupt
   poke_resource(hart, time, 'c', time_.address, time_csr);
+  shared_whisper_time_csr = time_csr;
+  synced_time_csr_ = time_csr;
   peek_mip(hart, time, tmp_mip_latest_);
   check_mip_change(tmp_mip_prev_, tmp_mip_latest_);
   if (tmp_mip_prev_.to_ullong() != tmp_mip_latest_.to_ullong())
     check_and_defer_interrupt(hart, time, tmp_mip_latest_, intr_during_ucode);
+}
+
+// A time poke issued for another hart moves the time of every Whisper hart and can
+// cross this hart's timer compare before the DUT mip shows the pending bit. Whisper
+// raises the bit on this hart's next step, outside check_interrupt, so the shared
+// value is replayed here first and the new pending bit is deferred like a local
+// timer event until the DUT takes it.
+void bridge::sync_shared_time(hart_id_t hart, uint64_t cycle) {
+  const uint64_t shared_time_csr = shared_whisper_time_csr;
+  if (shared_time_csr == synced_time_csr_)
+    return;
+  bridge_log(cvm::MEDIUM, "<{}> Time csr {:#x} poked by another hart, re-evaluating timer interrupts\n", cycle, shared_time_csr);
+  peek_mip(hart, cycle, tmp_mip_prev_);
+  poke_time_csr(hart, cycle, shared_time_csr);
 }
 
 void bridge::process_dut_mtip(hart_id_t hart, uint64_t cycle, bool mtip, bool intr_during_ucode) {
