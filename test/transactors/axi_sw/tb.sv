@@ -191,7 +191,6 @@ module top();
 					input  byte r_valid,
 					input  byte r_id,
 					input  byte r_data[64],
-					input  byte r_resp,
 					input  byte r_last
 					);
 
@@ -251,7 +250,6 @@ module top();
              8'(axi_slv_r_valid),
              8'(axi_slv_r_id),
              vr_data,
-             8'(axi_slv_r_resp),
              8'(axi_slv_r_last)
              );
     /* verilator lint_off WIDTH */
