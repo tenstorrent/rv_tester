@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include <map>
 #include <mutex>
 #include <atomic>
 #include <thread>
@@ -13,25 +14,45 @@
 #include <functional>
 #include "src/sysmod/device.h"
 #include "src/sysmod/clint/clint.h"
+#include "src/transactors/axi_sw/axi.h"
 #include "cvm/registry.hpp"
 #include "cvm/plusargs.hpp"
+#include "cvm/topology.hpp"
 #include "transactor.h"
+#include "rv_tester_transactions.hpp"
 
 DECLARE_uint64(aclint_mtime_offset);
-DECLARE_uint64(aclint_timesync_offset);
 DECLARE_uint64(aclint_mtimecmp0_offset);
+DECLARE_string(aclint_mmr_json_path);
+DECLARE_uint64(aclint_local_sync_latency);
+DECLARE_uint64(aclint_timer_update_latency);
+DECLARE_uint64(aclint_c_mscfg1_addr);
 
 // Define a core local interruptor (aClint) at the given address
 // and for the given hart count.
 class aclint : public device {
 public:
-  // mtimecmp0-7 (8 physical cores) plus mtimecmp8 (cluster wakeup) occupy a
-  // contiguous stride-8 window and are implemented regardless of how many
-  // harts are populated, so the MMR array is not sized from hartCount.
+  // mtimecmp0-7 plus mtimecmp8 (cluster wakeup), independent of the populated harts.
   static constexpr unsigned NUM_MTIMECMP = 9;
 
-  // ACLINT_MTIMECMP_RESET; kept in step with MTIMECMP_RESET in aclint.sv.
-  static constexpr uint64_t MTIMECMP_RESET = 0x00000000ffffffffULL;
+  // RTL CSR_MTIMECMP*_RESET_VALUE; mirrored in aclint.sv.
+  static constexpr uint64_t MTIMECMP_RESET = 0xffffffffffffffffULL;
+
+  // Project-defined MMR listed in +aclint_mmr_json_path: storage only.
+  struct mmr_t {
+    std::string name;
+    uint64_t value = 0;
+    uint64_t wmask = ~uint64_t(0); // bits a write can change
+    bool writable = true;          // false: a write answers DECERR
+  };
+
+  // c_mscfg1: DisAclintTimeSync [9] (reset 1 = legacy load on CTIME write),
+  // AclintProgRefTimeIncr [17:10] (reset 10, 0 reads as 10).
+  static constexpr uint8_t DEFAULT_REF_TIME_INCR = 10;
+  static constexpr unsigned C_MSCFG1_DIS_TIME_SYNC_BIT = 9;
+  static constexpr unsigned C_MSCFG1_REF_TIME_INCR_LSB = 10;
+  static constexpr uint64_t C_MSCFG1_RESET_FIELDS =
+      (uint64_t(1) << C_MSCFG1_DIS_TIME_SYNC_BIT) | (uint64_t(DEFAULT_REF_TIME_INCR) << C_MSCFG1_REF_TIME_INCR_LSB);
 
   /// Define a aCLINT device at the given address for the given hart count.
   /// Range of addresses reserved is: [addr, addr + size - 1]
@@ -40,8 +61,12 @@ public:
          cvm::topology::loc_t loc,
          cvm::topology::loc_t axiMstLoc = {}, uint64_t ctimeAddr = 0);
 
-  // Destructor.
   virtual ~aclint();
+
+  // csrw arrives on m_rvfi, hardware CSR updates on m_csri.
+  void configure() override;
+  void process(const rv_tester_transactions::cosim::m_rvfi<>& rvfi);
+  void process(const rv_tester_transactions::cosim::m_csri<>& csri);
 
   // Copy n bytes from the given integer, x, to the data iterator
   // following little endian convention. If n is larger than the size
@@ -61,34 +86,46 @@ public:
       x |= INT(data[i]) << i * 8;
   }
 
-  /// Read length bytes from the given address to the data iterator.
-  /// No-op if address is outside the range of this aclint or if
-  /// address is not properly aligned.
-  void read(const transactor::read_t& r, data_t& data);
+  // MMR read; an unmodelled register or access size answers DECERR.
+  cvm::messenger::task<std::uint8_t> read(const read_t& r, data_t& data);
 
-  // Write to this aclint. Call softwareInterrupt with flag set to 0/1
-  // if a hart software interrupt entry is written. Update time
-  // compare and call timerInterrupt if a hart time compare entry is
-  // written. Call timerInterrupt on every hart if timer is written.
-  //
-  // This is a no-op if address is not aligned, if length is not 4 for
-  // software interrupt entries, if length is not 8 for
-  // timer/time-compare entries.
-  void write(const transactor::write_t& w);
+  // MMR write: mtimecmp updates the compare, mtime starts a time
+  // synchronization. An unmodelled register or access size answers DECERR.
+  cvm::messenger::task<std::uint8_t> write(const transactor::write_t& w);
+
+  // Commit strobe started in SV.
+  void syncPulse(uint64_t mtime, uint64_t target);
 
 protected:
-  // Broadcast the current mtime to the core CTIME MMR via an AXI master
-  // write.
-  void broadcastTime();
+  // Broadcast mtime x to every hart's CTIME: legacy writes x; two-phase writes
+  // x+Y and arms the commit strobe for mtime x+Y-Z.
+  void startSync(uint64_t x);
+
+  // Write value to CTIME of harts 0..harts-1 and log each completion.
+  void writeCtime(uint64_t value, unsigned harts);
+
+  void trackCsrWrite(unsigned hart, uint64_t addr, uint64_t mask, uint64_t data);
+
+  void loadMmrs(const std::string& path);
+
+  // timeCompare_ index of the register at offset, or -1.
+  int mtimecmpIndex(uint64_t offset) const;
 
 private:
   unsigned hartCount_ = 1;
 
   std::vector<uint32_t> soft_;        // Software interrupt: one per hart.
   std::vector<uint64_t> timeCompare_; // mtimecmp mirror (MMR reads); NUM_MTIMECMP entries.
+  std::map<uint64_t, mmr_t> mmrs_;    // keyed by offset from the device base
 
   cvm::topology::loc_t axiMstLoc_; // AXI master used for time broadcast.
-  uint64_t ctimeAddr_ = 0;         // Core CTIME MMR target (0 = disabled).
+  uint64_t ctimeAddr_ = 0;         // Hart 0 CTIME MMR address (0 = broadcast disabled).
+  cvm::messenger::pool<transactor::write_response_t>::channel_info writeRespChannel_{};
+  unsigned ctimeWrOutstanding_ = 0;
+
+  bool localSync_ = false;                      // c_mscfg1.DisAclintTimeSync == 0
+  uint8_t refTimeIncr_ = DEFAULT_REF_TIME_INCR; // c_mscfg1.AclintProgRefTimeIncr
+  std::vector<uint64_t> cMscfg1_;               // per-hart c_mscfg1 shadow, tracked fields only
 
   std::mutex mutex_;
 };

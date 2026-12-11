@@ -38,6 +38,28 @@ The DUT's AXI bus traffic arrives (via the transactors) as C++ read/write transa
 | `heartbeat/` | Periodic liveness/progress indicator |
 | `null_dev/` | Fallback device for unmapped addresses |
 
+## Project-defined ACLINT MMRs
+
+The `aclint` device models `mtime` and `mtimecmp`. A project lists its other registers in a JSON file passed with `+aclint_mmr_json_path`; each one is plain 64-bit storage with no side effects, accessed 4 or 8 bytes at a time. An offset that is neither built in nor listed, a write to an `ro` entry, and any other access size answer DECERR.
+
+```json
+[
+  { "name": "scratch", "offset": "0x100" },
+  { "name": "id",      "offset": "0x108", "reset": "0x1234", "access": "ro" },
+  { "name": "ctrl",    "offset": "0x110", "wmask": "0xff" },
+  { "name": "slot",    "offset": "0x200", "count": 4 }
+]
+```
+
+| Key | Default | Meaning |
+|-----|---------|---------|
+| `name` | required | Register name, used in logs |
+| `offset` | required | Offset from the device base, 8-byte aligned |
+| `count` | 1 | Number of consecutive registers, 8 bytes apart, named `<name>0`, `<name>1`, ... |
+| `reset` | 0 | Value held until the first write |
+| `wmask` | all ones | Bits a write can change |
+| `access` | `rw` | `rw`, or `ro` to answer a write with DECERR |
+
 ## Project-defined devices
 
 A project can add its own device model without modifying `sysmod`. The device derives from `device` (see `device.h`), and is handed to `sysmod` through the `sysmod_add_device` RPC declared in `sysmod_rpc.h`. The RPC is registered in the `sysmod` constructor, so it may be called from any registry component's `configure()` regardless of registration order. Calling it from a constructor is not supported.
