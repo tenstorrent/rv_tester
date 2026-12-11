@@ -8,6 +8,7 @@
 #include <atomic>
 #include <iostream>
 #include <functional>
+#include <optional>
 #include <unordered_map>
 #include "transactor.h"
 #include "bus_error_list.h"
@@ -221,6 +222,26 @@ private:
   bus_error_list<0> hang_list_;
   bus_error_list<NUM_ACCESS_TYPES> slverr_list_;
   bus_error_list<NUM_ACCESS_TYPES> decerr_list_;
+
+  // Beats of a read burst that carry an injected error response
+  enum class err_beat_t {
+    LAST,
+    FIRST,
+    ALL,
+    ADDR,
+    RANDOM,
+  };
+  err_beat_t err_beat_{err_beat_t::LAST};
+
+  // Error ranges hit by one read burst. Their counters advance once, after the
+  // last beat, so every beat of the burst is judged against the same state.
+  struct read_error_ranges {
+    std::vector<addr_t> slverr;
+    std::vector<addr_t> decerr;
+  };
+  resp_t read_error_resp(addr_t addr, read_error_ranges& hit);
+  void advance_read_error_counts(const read_error_ranges& hit);
+  std::optional<std::uint64_t> random_beat_seed_;
 
   int num_slverr_resp_{0};
   int num_decerr_resp_{0};
