@@ -1279,7 +1279,7 @@ void bridge::pre_step_interrupt_process(hart_id_t hart, const rv_instr_t& d) {
   // Interrupts raised in Whisper after the last DUT retire were not visible when the DUT selected
   // this interrupt, so they stay deferred for this step in the same way as the ucode window.
   if (d.intr) {
-    uint64_t dut_intr_bit = d.icause + (d.virt_mode ? 1 : 0);
+    uint64_t dut_intr_bit = intr_mip_bit(d.icause, d.virt_mode);
     intr_during_ucode_.reset(dut_intr_bit);
     release_imsic_bypass_hold_on_take(d.cycle, dut_intr_bit);
     std::bitset<64> keep_deferred = intr_during_ucode_ | mip_changed_since_last_step_;
@@ -1349,16 +1349,16 @@ bool bridge::dut_pending_recently(uint64_t intr_bit) {
 void bridge::pre_step_trap_pending_restore(hart_id_t hart, const rv_instr_t& d) {
   uint64_t intr_bit = 0;
   if (patch_mode_ == ENTER_PATCH) {
-    trap_restore_at_patch_exit_ = d.intr && d.icause != 0 && dut_pending_recently(d.icause + (d.virt_mode ? 1 : 0));
+    trap_restore_at_patch_exit_ = d.intr && d.icause != 0 && dut_pending_recently(intr_mip_bit(d.icause, d.virt_mode));
     return;
   }
   if (patch_mode_ == EXIT_PATCH) {
     if (!check_intr_at_patch_exit_ || !trap_restore_at_patch_exit_)
       return;
     trap_restore_at_patch_exit_ = false;
-    intr_bit = check_intr_at_patch_cause_ + (check_intr_at_patch_virt_ ? 1 : 0);
+    intr_bit = intr_mip_bit(check_intr_at_patch_cause_, check_intr_at_patch_virt_);
   } else if (patch_mode_ == NO_PATCH && d.intr && d.icause != 0) {
-    intr_bit = d.icause + (d.virt_mode ? 1 : 0);
+    intr_bit = intr_mip_bit(d.icause, d.virt_mode);
     if (!dut_pending_recently(intr_bit))
       return;
   } else {
@@ -1399,7 +1399,7 @@ void bridge::pre_step_patch_exit_trap_select(hart_id_t hart, const rv_instr_t& d
   if (check_nmi_at_patch_exit_) {
     defer_nmip &= ~(uint64_t{1} << check_nmi_at_patch_cause_);
   } else {
-    uint64_t intr_bit = check_intr_at_patch_cause_ + (check_intr_at_patch_virt_ ? 1 : 0);
+    uint64_t intr_bit = intr_mip_bit(check_intr_at_patch_cause_, check_intr_at_patch_virt_);
     defer_mip &= ~(uint64_t{1} << intr_bit);
     release_imsic_bypass_hold_on_take(d.cycle, intr_bit);
   }
@@ -3496,10 +3496,9 @@ void bridge::check_interrupt(hart_id_t hart, uint64_t cycle, bool& taken, uint64
     return;
   }
 
-  // Since check_interrupt returns the cause based on interrupt id and current mode.
-  // Hence need to increment the cause by 1 if it is a virtual interrupt and current mode is virtual.
-  if ((cause == SEI || cause == STI || cause == SSI) && (virt_mode))
-    cause++;
+  // With AIA the reply carries the vstopi identity, the S-level code of a VS-level
+  // interrupt, while the deferral bookkeeping is mip-ordered.
+  cause = intr_mip_bit(cause, virt_mode);
 
   bridge_log(cvm::MEDIUM, "<{}> Whisper check_interrupt: taken={} cause={} next_virt_mode?{}\n", cycle, taken, intr_name(cause), virt_mode);
 }
