@@ -67,6 +67,7 @@ void mcmi::process(const rv_tester_transactions::cosim::m_reset<>& m_reset) {
     return;
 
   in_reset_ = false;
+  amo_reads_.clear();
   cvm::log(cvm::MEDIUM, "[mcmi] reset\n");
 }
 
@@ -135,6 +136,8 @@ void mcmi::process(const rv_tester_transactions::cosim::m_rvfi<>& m_rvfi) {
 
   if (vec_cmode_ && vec_cmode_tags_.find(m_rvfi.order) == vec_cmode_tags_.end())
     vec_cmode_tags_.emplace(m_rvfi.order, vec_cmode_first_tag_);
+
+  resolve_amo_read_at_retire(m_rvfi);
 
   if (!m_rvfi.last_uop)
     return;
@@ -781,7 +784,7 @@ void mcmi::process_amo(mem_t& read) {
                read.tag, read.data, read.pa);
       return;
     }
-    cvm::log(cvm::ERROR, "[mcmi] Amo read with no matching bypass write - inst tag={}\n", read.tag);
+    amo_reads_.emplace(read.tag, read);
     return;
   }
 
@@ -793,6 +796,28 @@ void mcmi::process_amo(mem_t& read) {
 
   bridge_->process_dut_mcm_bypass(m.hart, m, bypass_pokes_cache(m));
   amo_writes_.erase(read.tag);
+}
+
+void mcmi::resolve_amo_read_at_retire(const rv_tester_transactions::cosim::m_rvfi<>& m_rvfi) {
+  if (amo_reads_.empty())
+    return;
+
+  auto it = amo_reads_.find(remap_patch_tag(m_rvfi.order));
+  if (it == amo_reads_.end())
+    return;
+
+  if (m_rvfi.trap) {
+    cvm::log(cvm::HIGH, "[mcmi] AMO cancelled by exception - no bypass write expected (tag={}, cause={:#x}, pa={:#x})\n",
+             it->first, m_rvfi.cause, it->second.pa);
+    amo_reads_.erase(it);
+    return;
+  }
+
+  if (!m_rvfi.last_uop)
+    return;
+
+  cvm::log(cvm::ERROR, "[mcmi] Amo read with no matching bypass write - inst tag={} retired without exception\n", it->first);
+  amo_reads_.erase(it);
 }
 
 void mcmi::amo_modify_write_data(amo_op op, uint64_t& read_data, uint64_t& write_data, uint8_t size) {
