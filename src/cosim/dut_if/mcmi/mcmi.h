@@ -74,6 +74,7 @@ private:
   std::bitset<256> extract_bits_as_bitset(const std::bitset<256>& bitset, size_t msb, size_t lsb);
   bool sc_failed(mem_t& write);
   void process_amo(mem_t& read);
+  void resolve_amo_read_at_retire(const rv_tester_transactions::cosim::m_rvfi<>& m_rvfi);
   static bool bypass_pokes_cache(const mem_t& m);
   cvm::topology::loc_t imsic_bypass_destination(const imsic_file_target_t& target) const;
   void issue_bypass(hart_id_t hart, mem_t& m);
@@ -126,6 +127,7 @@ private:
 
   std::unordered_map<uint64_t, mem_t> ifetch_reqs_;
   std::unordered_map<uint64_t, mem_t> amo_writes_;
+  std::unordered_map<uint64_t, mem_t> amo_reads_;
   std::unordered_map<uint64_t, mem_t> sc_result_;
   std::unordered_map<uint64_t, mem_t> sc_bypass_;
 
