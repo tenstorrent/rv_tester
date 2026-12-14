@@ -984,6 +984,7 @@ end
     assign m_rvfis[n].data.mem_addr    = rvfi[n].mem_addr;
     assign m_rvfis[n].data.mem_paddr   = rvfi[n].mem_paddr;
     assign m_rvfis[n].data.mem_error   = rvfi[n].mem_error;
+    assign m_rvfis[n].data.mem_pa_valid = rvfi[n].mem_pa_valid;
     assign m_rvfis[n].data.mem_rmask   = rvfi[n].mem_rmask;
     assign m_rvfis[n].data.mem_rdata   = rvfi[n].mem_rdata;
     assign m_rvfis[n].data.mem_wmask   = rvfi[n].mem_wmask;

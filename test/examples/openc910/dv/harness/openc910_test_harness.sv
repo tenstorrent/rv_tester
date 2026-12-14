@@ -67,6 +67,7 @@ module openc910_test_harness
             rvfi[i].pc_wdata = core0_rvfi_pc_wdata[i*64 +: 64];
             rvfi[i].mem_addr  = core0_rvfi_mem_addr[i*64 +: 64];
             rvfi[i].mem_paddr = '1;
+            rvfi[i].mem_pa_valid = '1;
             rvfi[i].mem_rmask = core0_rvfi_mem_rmask[i*8 +: 8];
             rvfi[i].mem_wmask = core0_rvfi_mem_wmask[i*8 +: 8];
             rvfi[i].mem_rdata = core0_rvfi_mem_rdata[i*64 +: 64];
