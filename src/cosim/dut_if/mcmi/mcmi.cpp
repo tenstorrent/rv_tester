@@ -340,7 +340,7 @@ void mcmi::process(const rv_tester_transactions::cosim::m_mcmi_insert<>& m_mcmi_
 }
 
 bool mcmi::bypass_pokes_cache(const mem_t& m) {
-  return m.attr == 0x1000;
+  return m.attr == 0x1000 && m.size != 0;
 }
 
 // The IMSIC core field is the logical hart, which is the cosim instance index
