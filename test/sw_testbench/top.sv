@@ -129,6 +129,7 @@ module top
         rvfi_next[idx].cause = '0;
         rvfi_next[idx].mem_rmask = '0;
         rvfi_next[idx].mem_wmask = '0;
+        rvfi_next[idx].mem_pa_valid = '1;
     endfunction
 
     function automatic void write_rvfi_store(int unsigned hartid, longint unsigned paddr, byte unsigned wmask,

@@ -138,6 +138,7 @@ package rv_tester_params;
     logic                       mem_page4kX; // is memory cross 4K page boundary?
     logic [32-1:0]              mem_page4kX_attr ; // 4K page-crossing attributes
     logic                       mem_error; // is a memory access error?
+    logic                       mem_pa_valid; // are mem_paddr/mem_attr translated values?
     logic                       comp     ; // is a compressed instruction?
     logic [64-1:0]              uop      ; 
     logic                       last_uop ; // last uop in case of multi-op opcodes, for simple ops, always set.
