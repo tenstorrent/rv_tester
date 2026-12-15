@@ -668,6 +668,10 @@ end
   // posedge on dut_reset_req should trigger a warm reset
   always @(posedge dut_clk[AXI_CLK_IDX]) begin
     dut_reset_req_d1 <= dut_reset_req;
+  end
+
+  // Requesters run on any DUT clock; TB_CLK is the fastest clock, so a request held for one cycle of any DUT clock is seen
+  always @(posedge dut_clk[TB_CLK_IDX]) begin
     shifted_dut_reset_req_d1 <= shifted_dut_reset_req;
     if (warm_reset_now) begin
       /* verilator lint_off BLKSEQ */
