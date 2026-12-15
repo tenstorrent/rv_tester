@@ -5,7 +5,9 @@ load("//test:verilator.bzl", "verilator_cc_library")
 # //test/sw_testbench package stays buildable under Bazel-6 WORKSPACE mode
 # (it doesn't load @rules_verilator).
 
-harnesses = ["sw_1c", "sw_2c", "sw_8c"]
+# sw_16c builds with CACHE_MODEL_EN to cover the cache-model ports with more
+# than 8 harts.
+harnesses = ["sw_1c", "sw_2c", "sw_8c", "sw_16c"]
 
 [
     [
@@ -27,7 +29,7 @@ harnesses = ["sw_1c", "sw_2c", "sw_8c"]
             vopts = [
                 "+define+DMI_TB_WRITES_UNSUPPORTED",
                 "+define+TRACE_CHECKS_UNSUPPORTED",
-            ],
+            ] + (["+define+CACHE_MODEL_EN"] if name == "sw_16c" else []),
         ),
 
         cc_binary(

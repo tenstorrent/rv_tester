@@ -10,7 +10,8 @@ module top
     typedef enum int {
       SW_1C,
       SW_2C,
-      SW_8C
+      SW_8C,
+      SW_16C
     } harness_id;
  
     localparam harness_id HARNESS = `HARNESS;
@@ -166,6 +167,7 @@ module top
     import "DPI-C" context function void get_1c_stimulus(logic reset, int unsigned order);
     import "DPI-C" context function void get_2c_stimulus(logic reset, int unsigned order);
     import "DPI-C" context function void get_8c_stimulus(logic reset, int unsigned order);
+    import "DPI-C" context function void get_16c_stimulus(logic reset, int unsigned order);
 
     int unsigned order = '0;
     assign quiesced = '1;
@@ -196,6 +198,8 @@ module top
           get_2c_stimulus(reset[COLD_RESET_IDX], order);
         SW_8C:
           get_8c_stimulus(reset[COLD_RESET_IDX], order);
+        SW_16C:
+          get_16c_stimulus(reset[COLD_RESET_IDX], order);
         default:
             $error("No harness specified");
         endcase

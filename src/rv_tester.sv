@@ -727,21 +727,6 @@ end
   `RV_TESTER_TRANSACTIONS_DOMAIN(2, dut_clk[AXI_CLK_IDX]);
   `RV_TESTER_TRANSACTIONS_DOMAIN(3, dut_clk[SOC_CLK_IDX]);
 
-  // Writeback logic
-  logic [1:0] mcm_writeback_valid[7:0]; // since it can be present for 8 cosim instances
-  assign mcm_writeback_valid[0] = writeback_cl_valid;
-  for(genvar i = 1; i < 8; i++) begin
-    assign mcm_writeback_valid[i] = 2'b00;
-  end
-
-  // Dfetch logic
-  logic [1:0] mcm_dfetch_valid[7:0]; // since it can be present for 8 cosim instances
-  assign mcm_dfetch_valid[0] = dfetch_cl_valid;
-  for(genvar i = 1; i < 8; i++) begin
-    assign mcm_dfetch_valid[i] = 2'b00;
-  end
-
-
   localparam int AXI_CLOCK_PERIOD = CLK_FREQ_MHZ[0][AXI_CLK_IDX] == 0 ? 0 : 1000000 / CLK_FREQ_MHZ[0][AXI_CLK_IDX];
   localparam int JTAG_CLOCK_PERIOD = 10*100;
   localparam int OVERLAY_CLOCK_PERIOD = 2*AXI_CLOCK_PERIOD;
@@ -847,12 +832,13 @@ end
                      .devict_cl_addr(devict_cl_addr[c]),
                      .flush_cl_valid(flush_cl_valid[c]),
                      .flush_cl_addr(flush_cl_addr[c]),
-                     .writeback_cl_valid(mcm_writeback_valid[c]),
+                     // Writebacks and dfetches carry no hart, so only cosim instance 0 gets them.
+                     .writeback_cl_valid(c == 0 ? writeback_cl_valid : 2'b00),
                      .writeback_cl_addr(writeback_cl_addr),
                      .writeback_cl_data(writeback_cl_data),
                      .writeback_cl_mask(writeback_cl_mask),
                      .writeback_cl_retained(writeback_cl_retained),
-                     .dfetch_cl_valid(mcm_dfetch_valid[c]),
+                     .dfetch_cl_valid(c == 0 ? dfetch_cl_valid : 2'b00),
                      .dfetch_cl_addr(dfetch_cl_addr),
  `else
                      .devict_cl_valid(),
