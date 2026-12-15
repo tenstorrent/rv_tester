@@ -201,6 +201,10 @@ module rv_tester
 
   logic warm_reset_req_d1;
   logic dmi_warm_reset;
+  // A reset request counts from its detected edge until the DUT reset it causes, however briefly the requester drives it
+  logic reset_req_pending = 1'b0;
+  logic reset_req_outstanding;
+  assign reset_req_outstanding = warm_reset_now || reset_req_pending;
 
   int num_builds = -1;
 
@@ -548,7 +552,7 @@ module rv_tester
       end
 
       // Components that persist across warm resets are torn down only when no rerun is pending
-      final_terminate = num_reruns == '0 && !warm_reset_req && !shifted_dut_reset_req;
+      final_terminate = num_reruns == '0 && !reset_req_outstanding && !shifted_dut_reset_req;
       shutdowned = rv_tester_shutdown_registry(unconditional_terminate || final_terminate) != '0;
 `ifndef SVA_S_EVENTUALLY_UNSUPPORTED
       fml_shutdowned = shutdowned;
@@ -644,16 +648,21 @@ end
 
   always@(posedge dut_clk[TB_CLK_IDX]) begin
     if (reset_pullup)
-      if (!warm_reset_req && !(dut_reset_req || shifted_dut_reset_req))
+      if (!reset_req_outstanding && !(dut_reset_req || shifted_dut_reset_req))
         cold_reset_pullup <= '1;
       else
         warm_reset_pullup_ <= '1;
+    if (warm_reset_now)
+      reset_req_pending <= '1;
     if (cold_reset) begin
       cold_reset_pullup <= '0;
       warm_reset_pullup_ <= '0;
+      reset_req_pending <= '0;
     end
-    if (warm_reset)
+    if (warm_reset) begin
       warm_reset_pullup_ <= '0;
+      reset_req_pending <= '0;
+    end
   end
 
   // posedge on dut_reset_req should trigger a warm reset
