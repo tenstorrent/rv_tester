@@ -496,6 +496,10 @@ private:
   rv_intr_t timer_state_{};
   bool intr_partially_deferred_ = false;
   bool poke_time_csr_post_step_ = false;
+  // Cycle of the last time poke that raised STIP in Whisper; the flag marks the retire
+  // of a menvcfg.STCE clear that found such a STIP absent from the DUT mip
+  uint64_t stip_raise_cycle_ = 0;
+  bool stip_ahead_of_stce_clear_ = false;
   bool intr_undeferred_due_to_xret_intr_csr_ = false;
   bool nmi_undeferred_due_to_xret_intr_csr_ = false;
   bool snapshot_taken = false;
