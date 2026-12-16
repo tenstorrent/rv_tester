@@ -612,7 +612,7 @@ void rvfi::make_instr(const rv_tester_transactions::cosim::m_rvfi<>& m_rvfi, rv_
       // Preserve the trigger tag captured at the patch trap (ecause 60); only
       // fall back to this ucode record for a pure ucode-initiated patch entry.
       if (FLAGS_patch_mode_tag_override && !patch_mode_first_tag_)
-        patch_mode_first_tag_ = m_rvfi.order;
+        patch_mode_first_tag_ = patch_trigger_tag(m_rvfi.order, m_rvfi.pc_rdata);
     }
     instr.priv = m_rvfi.mode;
     if (instr.ucode && (m_rvfi.mode != priv_)) {
