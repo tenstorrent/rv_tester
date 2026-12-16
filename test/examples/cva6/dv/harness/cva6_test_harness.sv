@@ -67,6 +67,7 @@ module cva6_test_harness
             rvfi[i].pc_wdata = rvfi_instr[i].pc_wdata;
             rvfi[i].mem_addr = rvfi_instr[i].mem_addr;
             rvfi[i].mem_paddr = '1;
+            rvfi[i].mem_pa_valid = '1;
             rvfi[i].mem_rmask = rvfi_instr[i].mem_rmask;
             rvfi[i].mem_wmask = rvfi_instr[i].mem_wmask;
             rvfi[i].mem_rdata = rvfi_instr[i].mem_rdata;

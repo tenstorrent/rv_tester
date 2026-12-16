@@ -731,6 +731,7 @@ void rvfi::make_instr(const rv_tester_transactions::cosim::m_rvfi<>& m_rvfi, rv_
   }
   instr.mem_read.error = m_rvfi.mem_error || mem_error_ || vec_cmode_mem_error;
   instr.mem_read.attr = m_rvfi.mem_attr;
+  instr.mem_read.pa_valid = m_rvfi.mem_pa_valid;
   instr.mem_read.page4kX = m_rvfi.mem_page4kX;
   instr.mem_read.page4kX_attr = m_rvfi.mem_page4kX_attr;
 
@@ -747,6 +748,7 @@ void rvfi::make_instr(const rv_tester_transactions::cosim::m_rvfi<>& m_rvfi, rv_
   instr.mem_write.data = m_rvfi.mem_wdata;
   instr.mem_write.size = log2(m_rvfi.mem_wmask + 1);
   instr.mem_write.attr = m_rvfi.mem_attr;
+  instr.mem_write.pa_valid = m_rvfi.mem_pa_valid;
   instr.mem_write.page4kX = m_rvfi.mem_page4kX;
   instr.mem_write.page4kX_attr = m_rvfi.mem_page4kX_attr;
   instr.mem_write.error = m_rvfi.mem_error || mem_error_ || vec_cmode_mem_error;
@@ -875,10 +877,10 @@ void rvfi::print_instr_resource(const rv_instr_t& instr, std::string resource_st
     dut_log += fmt::format(" (flags:{:#x})", instr.flags);
 
   if (instr.mem_write.valid)
-    dut_log += fmt::format(" [{:#x}:{:#x}:{}{}]", instr.mem_write.va, instr.mem_write.pa, mem_attr_to_string(instr.mem_write.attr), instr.mem_write.error ? ":ras/bus_error" : "");
+    dut_log += fmt::format(" [{:#x}:{:#x}:{}{}]", instr.mem_write.va, instr.mem_write.pa, instr.mem_write.pa_valid ? mem_attr_to_string(instr.mem_write.attr) : "pa_invalid", instr.mem_write.error ? ":ras/bus_error" : "");
 
   if (instr.mem_read.valid)
-    dut_log += fmt::format(" [{:#x}:{:#x}:{}{}]", instr.mem_read.va, instr.mem_read.pa, mem_attr_to_string(instr.mem_read.attr), instr.mem_read.error ? ":ras/bus_error" : "");
+    dut_log += fmt::format(" [{:#x}:{:#x}:{}{}]", instr.mem_read.va, instr.mem_read.pa, instr.mem_read.pa_valid ? mem_attr_to_string(instr.mem_read.attr) : "pa_invalid", instr.mem_read.error ? ":ras/bus_error" : "");
 
   if (instr.trap_valid)
     dut_log += fmt::format(" {}(trap)", instr.pc.error ? "[ras/bus_error] " : "");

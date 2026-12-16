@@ -150,6 +150,7 @@ typedef struct mem_s {
   bool page4kX;
   uint32_t page4kX_attr;
   bool error;
+  bool pa_valid = true;
   uint8_t field;
   uint8_t elem_idx;
   bool splat;
