@@ -13,7 +13,6 @@
 #include "cvm/logger.hpp"
 #include "cvm/random.hpp"
 #include "common/memmap.h"
-#include "common/pcg_random.hpp"
 #include "rv_tester_transactions.hpp"
 #include "rv_tester_structs.h"
 #include "sysmod_plusargs.h"
@@ -32,12 +31,8 @@ static bool validate_ge0(const char* flagname, const int value) {
 }
 static bool validate_debug_cycle_off(const char* flagname, const uint64_t value);
 
-// +dyn_clk_switch_profile values
-static constexpr int CLK_SWITCH_ASCENDING = 0;
-static constexpr int CLK_SWITCH_RANDOM = 1;
-static constexpr int CLK_SWITCH_DESCENDING = 2;
 static bool validate_dyn_clk_switch_profile(const char* flagname, const int value) {
-  if (value < CLK_SWITCH_ASCENDING || value > CLK_SWITCH_DESCENDING) {
+  if (value < 0 || value > 2) {
     cvm::log(cvm::NONE, "Invalid value for +{}={}, must be 0 (ascending), 1 (random) or 2 (descending)\n", flagname, value);
     return false;
   }
@@ -160,9 +155,6 @@ private:
   cvm::topology::loc_t loc;
 };
 
-// Own stream for +dyn_clk_switch_profile=1, so other components' draws do not change the switch order
-static pcg32 clk_profile_rng;
-
 extern "C" {
 
 void eam_register_scope() {
@@ -258,7 +250,6 @@ int rv_tester_init() {
 void rv_tester_set_seed() {
   cvm::log(cvm::NONE, "[random] +seed={}\n", FLAGS_seed);
   cvm::rand::seed(FLAGS_seed);
-  clk_profile_rng.seed(FLAGS_seed);
 }
 
 void rv_tester_parse_memmap(std::uint32_t no_addr_rules, int /*num_ways*/, int /*num_sets*/, int /*num_blocks*/, int /*addr_width*/, int /*data_width*/) {
@@ -333,22 +324,25 @@ void rv_tester_clk_profile_error(const int profile, const int max_profile) {
   cvm::log(cvm::ERROR, "+clk_profile={} is outside the clock profile table (0..{})\n", profile, max_profile);
 }
 
-// Next +dyn_clk_switch profile after current, in the +dyn_clk_switch_profile order: ascending (N wraps
-// to 1), a random profile other than current (any of 1..num_profiles when leaving profile 0), or
-// descending (1 and 0 wrap to N)
+// Next +dyn_clk_switch profile after current, in the +dyn_clk_switch_profile order
 uint32_t rv_tester_next_clk_profile(const uint32_t current, const uint32_t num_profiles) {
+  const uint32_t ascending = current == num_profiles ? 1 : current + 1;
+  // A table with fewer than two profiles has no other profile to pick
+  if (num_profiles < 2) {
+    return ascending;
+  }
   switch (FLAGS_dyn_clk_switch_profile) {
-  case CLK_SWITCH_RANDOM: {
+  case 1: { // random: a profile other than current, any of 1..N when leaving profile 0
     if (current == 0 || current > num_profiles) {
-      return 1 + clk_profile_rng() % num_profiles;
+      return cvm::rand::uniform_dist<uint32_t>(1, num_profiles)();
     }
-    const uint32_t profile = 1 + clk_profile_rng() % (num_profiles - 1);
+    const uint32_t profile = cvm::rand::uniform_dist<uint32_t>(1, num_profiles - 1)();
     return profile >= current ? profile + 1 : profile;
   }
-  case CLK_SWITCH_DESCENDING:
+  case 2: // descending: 1 and 0 wrap to N
     return current <= 1 ? num_profiles : current - 1;
-  default:
-    return current == num_profiles ? 1 : current + 1;
+  default: // 0, ascending: N wraps to 1
+    return ascending;
   }
 }
 

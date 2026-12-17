@@ -124,24 +124,15 @@ module rv_tester
     end
   end
 
-  // Next +dyn_clk_switch profile, chosen in C++ from +dyn_clk_switch_profile when reset releases and on
-  // every switch. It is registered because a random choice in always_comb could be drawn more than once
-  // per cycle. Tables with fewer than two profiles (emulation) have the same step in every order, so they
-  // keep it here and make no DPI call.
-  if (NUM_CLK_PROFILES > 1) begin : g_clk_switch_next
-    always @(posedge dut_clk[TB_CLK_IDX]) begin
-      if (dyn_clk_switch && (rv_tester_reset_d1 || clock_mode_next != clock_mode)) begin
-        clk_switch_next <= CLK_MODE_W'(rv_tester_next_clk_profile(32'(clock_mode_next), NUM_CLK_PROFILES));
-      end
-    end
-  end else begin : g_clk_switch_next_ascending
-    assign clk_switch_next = (clock_mode == CLK_MODE_W'(NUM_CLK_PROFILES)) ? CLK_MODE_W'(1) : clock_mode + 1'b1;
-  end
-
   always @(posedge dut_clk[TB_CLK_IDX]) begin
     rv_tester_reset_d1 <= rv_tester_reset;
     clock_mode         <= clock_mode_next;
     clk_profile_changed <= dyn_clk_switch && clk_profile_timeout_scale && clock_mode_next != clock_mode;
+    // Next +dyn_clk_switch profile, chosen in C++ from +dyn_clk_switch_profile when reset releases and on
+    // every switch. It is registered because a random choice in always_comb could be drawn more than once.
+    if (dyn_clk_switch && (rv_tester_reset_d1 || clock_mode_next != clock_mode)) begin
+      clk_switch_next <= CLK_MODE_W'(rv_tester_next_clk_profile(32'(clock_mode_next), NUM_CLK_PROFILES));
+    end
     if (clock_mode_next != clock_mode) begin
       $display("<%0d> rv_tester: clock_mode %0d -> %0d", clocks, clock_mode, clock_mode_next);
     end
