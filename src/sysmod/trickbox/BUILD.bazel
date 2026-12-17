@@ -34,6 +34,7 @@ cc_library(
       "ras_helper.h",
       "eam_helper.h",
       "post_si_pcietc_helper.h",
+      "trigger_points.h",
       "trickbox.h",
     ],
     deps = [
@@ -73,6 +74,7 @@ cc_library(
       "dma.cpp",
       "eam_helper.cpp",
       "post_si_pcietc_helper.cpp",
+      "trigger_points.cpp",
       "trickbox.cpp"
     ],
     hdrs = [
@@ -87,6 +89,7 @@ cc_library(
       "dma.h",
       "eam_helper.h",
       "post_si_pcietc_helper.h",
+      "trigger_points.h",
       "trickbox.h"
     ],
     deps = [

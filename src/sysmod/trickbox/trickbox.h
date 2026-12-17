@@ -27,6 +27,7 @@
 #include "src/sysmod/trickbox/dma.h"
 #include "src/sysmod/trickbox/eam_helper.h"
 #include "src/sysmod/trickbox/post_si_pcietc_helper.h"
+#include "src/sysmod/trickbox/trigger_points.h"
 #include <mem_manager.h>
 
 // Define a core local  (trickbox) at the given address

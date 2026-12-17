@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include <algorithm>
+#include <array>
 #include <iostream>
 #include <thread>
 #include <unordered_map>
@@ -91,6 +92,8 @@ DEFINE_uint32(aplic_sources, 127, "Number of APLIC interrupt sources");
 DEFINE_bool(uart8250_sock, false, "Enable uart8250 spawning a unix domain socket server for I/O");
 DEFINE_uint32(uart8250_iid, 1, "Interrupt identity of the uart8250 device");
 DEFINE_uint64(dm_rand_addr, 0x9080500, "(Trickbox) Random address for DM: PC/Load/Store");
+DEFINE_uint64(trigger_points_addr, 0, "(Trickbox) Base of the per-hart trigger-point blocks; 0 selects trickbox base + 0x70000");
+DEFINE_uint64(trigger_points_stride, 0x200, "(Trickbox) Bytes between per-hart trigger-point blocks, indexed by mhartid");
 ;
 // Overlay MMR Checker
 DEFINE_bool(overlay_mmr_check, true, "Enable Scratchpad MMR read/write data checks from Overlay port");
@@ -133,6 +136,7 @@ void sysmod::configure() {
       wc_loc_,
       [this](const auto&) {
         this->store_dm_rand();
+        this->store_trigger_points();
         cosim_init_ = true;
         return;
       });
@@ -944,6 +948,81 @@ void sysmod::store_dm_rand() {
       dev("trickbox")->backdoor_write(addr, 8, dataw, strb);
       addr += 8;
     }
+  }
+}
+
+void sysmod::store_trigger_points() {
+  constexpr uint64_t magic = 0x54524750; // "TRGP"
+  constexpr uint64_t version = 1;
+  constexpr unsigned slots_per_type = 4;
+  constexpr unsigned point_bytes = 24;
+  constexpr unsigned block_bytes = 8 + 3 * slots_per_type * point_bytes;
+
+  auto tbox = dev("trickbox");
+  if (not tbox)
+    return;
+  uint64_t base = FLAGS_trigger_points_addr ? FLAGS_trigger_points_addr : tbox->addr() + trigger_points::OFFSET;
+  uint64_t window_end = tbox->addr() + trigger_points::OFFSET + trigger_points::SIZE;
+  if (FLAGS_trigger_points_stride < block_bytes) {
+    cvm::log(cvm::ERROR, "[sysmod] +trigger_points_stride={:#x} is smaller than one block ({:#x} bytes)\n", FLAGS_trigger_points_stride, block_bytes);
+    return;
+  }
+
+  device::data_t dataw(8);
+  device::strb_t strb(8, true);
+  auto write_dw = [&](uint64_t addr, uint64_t val) {
+    for (size_t i = 0; i < 8; i++)
+      dataw[i] = (val >> 8 * i) & 0xff;
+    tbox->backdoor_write(addr, 8, dataw, strb);
+  };
+
+  for (unsigned h = 0; h < FLAGS_num_harts; h++) {
+    auto picks = cvm::registry::messenger.call<whisperClient<uint64_t>::iss_select_rand_RPC>(wc_loc_, h);
+    if (picks.empty())
+      continue;
+    uint64_t mhartid = cvm::registry::messenger.call<whisperClient<uint64_t>::iss_select_mhartid_RPC>(wc_loc_, h);
+    uint64_t addr = base + mhartid * FLAGS_trigger_points_stride;
+    if (addr < base || addr + block_bytes > window_end) {
+      cvm::log(cvm::ERROR, "[sysmod] Trigger-point block for mhartid {} at {:#x} is outside the trickbox window ending at {:#x}\n", mhartid, addr, window_end);
+      continue;
+    }
+
+    std::array<std::vector<whisperClient<uint64_t>::iss_select_s>, 3> by_type;
+    unsigned dropped = 0;
+    for (const auto& p : picks) {
+      unsigned t = 2;
+      if (p.type == whisperClient<uint64_t>::PC)
+        t = 0;
+      else if (p.type == whisperClient<uint64_t>::LOAD)
+        t = 1;
+      if (by_type[t].size() < slots_per_type)
+        by_type[t].push_back(p);
+      else
+        dropped++;
+    }
+    if (dropped)
+      cvm::log(cvm::MEDIUM, "[sysmod] Hart {} has {} picks beyond {} per type; not written to the trigger-point block\n", h, dropped, slots_per_type);
+
+    uint64_t header = (magic << 32) | (version << 24) | (uint64_t(by_type[0].size()) << 16) | (uint64_t(by_type[1].size()) << 8) | uint64_t(by_type[2].size());
+    write_dw(addr, header);
+    for (unsigned t = 0; t < 3; t++) {
+      for (unsigned slot = 0; slot < slots_per_type; slot++) {
+        uint64_t point = addr + 8 + (t * slots_per_type + slot) * point_bytes;
+        uint64_t va = 0, tag = 0, pa = 0;
+        if (slot < by_type[t].size()) {
+          const auto& p = by_type[t][slot];
+          va = p.virt_addr;
+          pa = p.phys_addr;
+          tag = (p.priv & 0x3) | (uint64_t(p.virt) << 2) | (uint64_t(p.is_pte) << 3);
+        }
+        if (slot < by_type[t].size())
+          cvm::log(cvm::MEDIUM, "[sysmod] Trigger point mhartid {} slot {}: VA {:#x} tag {:#x} PA {:#x}\n", mhartid, t * slots_per_type + slot, va, tag, pa);
+        write_dw(point, va);
+        write_dw(point + 8, tag);
+        write_dw(point + 16, pa);
+      }
+    }
+    cvm::log(cvm::MEDIUM, "[sysmod] Trigger points for hart {} (mhartid {}) at {:#x}: {} PC, {} load, {} store\n", h, mhartid, addr, by_type[0].size(), by_type[1].size(), by_type[2].size());
   }
 }
 
