@@ -73,6 +73,7 @@ module rv_tester
   int clk_profile = 0;
   int freq_switch_ncycles = 0;
   bit dyn_clk_switch = '0;
+  logic [CLK_MODE_W-1:0] clk_switch_next;
   bit rv_tester_reset_d1 = '0;
   bit clk_profile_timeout_scale = '0;
   bit clk_profile_changed = '0;
@@ -119,8 +120,22 @@ module rv_tester
     if (rv_tester_reset || rv_tester_reset_d1 || !dyn_clk_switch) begin
       clock_mode_next = CLK_MODE_W'(clk_profile);
     end else if (freq_switch_ncycles != 0 && (clocks % longint'(freq_switch_ncycles)) == 0) begin
-      clock_mode_next = (clock_mode == CLK_MODE_W'(NUM_CLK_PROFILES)) ? CLK_MODE_W'(1) : clock_mode + 1'b1;
+      clock_mode_next = clk_switch_next;
     end
+  end
+
+  // Next +dyn_clk_switch profile, chosen in C++ from +dyn_clk_switch_profile when reset releases and on
+  // every switch. It is registered because a random choice in always_comb could be drawn more than once
+  // per cycle. Tables with fewer than two profiles (emulation) have the same step in every order, so they
+  // keep it here and make no DPI call.
+  if (NUM_CLK_PROFILES > 1) begin : g_clk_switch_next
+    always @(posedge dut_clk[TB_CLK_IDX]) begin
+      if (dyn_clk_switch && (rv_tester_reset_d1 || clock_mode_next != clock_mode)) begin
+        clk_switch_next <= CLK_MODE_W'(rv_tester_next_clk_profile(32'(clock_mode_next), NUM_CLK_PROFILES));
+      end
+    end
+  end else begin : g_clk_switch_next_ascending
+    assign clk_switch_next = (clock_mode == CLK_MODE_W'(NUM_CLK_PROFILES)) ? CLK_MODE_W'(1) : clock_mode + 1'b1;
   end
 
   always @(posedge dut_clk[TB_CLK_IDX]) begin
@@ -142,6 +157,7 @@ module rv_tester
   import "DPI-C" function int rv_tester_init(); // dummy return value so that this gets called immediately. need this to happen before any other DPIs are called.
   import "DPI-C" function void rv_tester_set_clock_freq(input int unsigned profile, input int unsigned clk, input int unsigned freq_mhz);
   import "DPI-C" function void rv_tester_clk_profile_error(input int profile, input int max_profile);
+  import "DPI-C" function int unsigned rv_tester_next_clk_profile(input int unsigned current, input int unsigned num_profiles);
   import "DPI-C" function void rv_tester_scale_timeouts(input int unsigned profile, input int unsigned start_profile, input int unsigned tb_clk, input int unsigned core_clk);
   import "DPI-C" function void rv_tester_set_seed();
   import "DPI-C" context function void rv_tester_cvm_error_handler();

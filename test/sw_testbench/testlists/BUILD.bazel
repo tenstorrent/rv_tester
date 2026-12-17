@@ -131,6 +131,48 @@ sh_test(
     },
 )
 
+# top.sv checks that every switch moves to a profile other than the current one,
+# and that not every switch follows ascending order.
+sh_test(
+    name = "dyn_clk_switch_random_1c_verilator",
+    srcs = ["//test/sw_testbench/testlists:sim.sh"],
+    args = SW_1C_ARGS + [
+        "+clk_profile=1",
+        "+dyn_clk_switch",
+        "+dyn_clk_switch_profile=1",
+        "+freq_switch_ncycles=20",
+    ],
+    data = SW_1C_DATA,
+)
+
+# Starting from profile 1, the first switch wraps to profile 6.
+sh_test(
+    name = "dyn_clk_switch_descending_1c_verilator",
+    srcs = ["//test/sw_testbench/testlists:sim.sh"],
+    args = SW_1C_ARGS + [
+        "+clk_profile=1",
+        "+dyn_clk_switch",
+        "+dyn_clk_switch_profile=2",
+        "+freq_switch_ncycles=20",
+    ],
+    data = SW_1C_DATA,
+)
+
+sh_test(
+    name = "dyn_clk_switch_profile_out_of_range_1c_verilator",
+    srcs = ["//test/sw_testbench/testlists:sim.sh"],
+    args = SW_1C_ARGS + [
+        "+dyn_clk_switch",
+        "+dyn_clk_switch_profile=3",
+    ],
+    data = SW_1C_DATA,
+    env = {
+        "EXPECT_ERROR": "Invalid value for \\+dyn_clk_switch_profile=3",
+    },
+    # The expected error exits nonzero, which hides valgrind's --error-exitcode.
+    tags = ["no-valgrind"],
+)
+
 sh_test(
     name = "infinite_2c_verilator",
     srcs = ["//test/sw_testbench/testlists:sim.sh"],
@@ -233,6 +275,9 @@ test_suite(
         ":clk_profile_out_of_range_1c_verilator",
         ":dyn_clk_switch_1c_verilator",
         ":dyn_clk_switch_timeout_scale_1c_verilator",
+        ":dyn_clk_switch_random_1c_verilator",
+        ":dyn_clk_switch_descending_1c_verilator",
+        ":dyn_clk_switch_profile_out_of_range_1c_verilator",
         ":infinite_2c_verilator",
         ":dyn_clk_switch_2c_verilator",
         ":hart_mhartid_imsic_ipi_8c_verilator",
