@@ -12,6 +12,7 @@ DEFINE_string(eam_pass_invalidate_ratio, "1:0", "Exclusive write (AWLOCK) pass/f
 DEFINE_string(eam_unsupported_addr, "", "Comma separated list of inclusive address ranges ('first-last', hex or decimal) that the EAM treats as unsupported targets for exclusive accesses; an exclusive transaction to any of them is flagged as an error");
 DEFINE_bool(eam_disable_excl_mon, false, "Disable the EAM exclusive monitor: no reservation is taken on an exclusive read (ARLOCK) and an exclusive write (AWLOCK) is never squashed; both complete as plain accesses with their default response (use when exclusives are resolved upstream, e.g. by the MMCAB in-bridge monitor)");
 DEFINE_uint64(eam_reservation_ttl, 0, "Reservation time-to-live in TB clock cycles: an exclusive write (AWLOCK) is failed and its reservation invalidated if at least this many cycles elapsed since the exclusive read that took it. 0 disables the check");
+DEFINE_bool(eam_metrics, false, "Enable printing eam metrics in log file (also requires metrics)");
 
 eam& eam::instance() {
   static eam inst;
@@ -120,7 +121,7 @@ bool eam::addr_unsupported_by_arg(axi::addr_t addr) const {
 }
 
 eam::~eam() {
-  if (FLAGS_metrics) {
+  if (FLAGS_metrics && FLAGS_eam_metrics) {
     cvm::log(cvm::NONE, "INFO_PASS_METRIC:{{\"eam_declined_exclusive_read_count\": \"{}\"}}\n", declined_excl_read_count_);
     cvm::log(cvm::NONE, "INFO_PASS_METRIC:{{\"eam_forced_fail_exclusive_write_count\": \"{}\"}}\n", forced_fail_excl_write_count_);
     cvm::log(cvm::NONE, "INFO_PASS_METRIC:{{\"eam_tb_fail_exclusive_write_count\": \"{}\"}}\n", tb_fail_excl_write_count_);
