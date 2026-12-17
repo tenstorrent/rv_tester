@@ -31,6 +31,14 @@ static bool validate_ge0(const char* flagname, const int value) {
 }
 static bool validate_debug_cycle_off(const char* flagname, const uint64_t value);
 
+static bool validate_dyn_clk_switch_profile(const char* flagname, const int value) {
+  if (value < 0 || value > 2) {
+    cvm::log(cvm::NONE, "Invalid value for +{}={}, must be 0 (ascending), 1 (random) or 2 (descending)\n", flagname, value);
+    return false;
+  }
+  return true;
+}
+
 DEFINE_int32(perf_period, 0, "cycles to wait to report clock performance");
 DEFINE_int32(quiesce_timeout, 2000, "cycles to wait for quiesce after the CVM drain window ends (0 = no timeout)");
 DEFINE_int32(flush_timeout, 30000, "cycles to wait after flush is initiated before calling $finish");
@@ -46,6 +54,8 @@ DEFINE_int32(trace_timeout, 60000, "trace test end timeout after to host end cal
 DEFINE_int32(freq_switch_ncycles, 5000, "Switch clk frequencies after freq_switch_ncycles");
 DEFINE_int32(clk_profile, 0, "Clk profile to drive various clocks");
 DEFINE_bool(dyn_clk_switch, false, "Enable dynamic clk switching");
+DEFINE_int32(dyn_clk_switch_profile, 0, "Order in which +dyn_clk_switch visits profiles 1..N: 0 = ascending (1, 2, ..., N, 1), 1 = random profile other than the current one (from +seed), 2 = descending (N, ..., 1, N)");
+DEFINE_validator(dyn_clk_switch_profile, &validate_dyn_clk_switch_profile);
 DEFINE_bool(clk_profile_timeout_scale, true, "Under +dyn_clk_switch, rescale max_cycle, max_stall_cycle and quiesce_timeout from their +clk_profile values on every clock profile change");
 DEFINE_validator(num_reruns, &validate_ge0);
 DEFINE_string(gen_clocks_verbosity, "HIGH", "verbosity at which to generate clocks with cvm::logger prints");
@@ -312,6 +322,28 @@ void rv_tester_cvm_error() {
 
 void rv_tester_clk_profile_error(const int profile, const int max_profile) {
   cvm::log(cvm::ERROR, "+clk_profile={} is outside the clock profile table (0..{})\n", profile, max_profile);
+}
+
+// Next +dyn_clk_switch profile after current, in the +dyn_clk_switch_profile order
+uint32_t rv_tester_next_clk_profile(const uint32_t current, const uint32_t num_profiles) {
+  const uint32_t ascending = current == num_profiles ? 1 : current + 1;
+  // A table with fewer than two profiles has no other profile to pick
+  if (num_profiles < 2) {
+    return ascending;
+  }
+  switch (FLAGS_dyn_clk_switch_profile) {
+  case 1: { // random: a profile other than current, any of 1..N when leaving profile 0
+    if (current == 0 || current > num_profiles) {
+      return cvm::rand::uniform_dist<uint32_t>(1, num_profiles)();
+    }
+    const uint32_t profile = cvm::rand::uniform_dist<uint32_t>(1, num_profiles - 1)();
+    return profile >= current ? profile + 1 : profile;
+  }
+  case 2: // descending: 1 and 0 wrap to N
+    return current <= 1 ? num_profiles : current - 1;
+  default: // 0, ascending: N wraps to 1
+    return ascending;
+  }
 }
 
 void rv_tester_cvm_error_handler() {

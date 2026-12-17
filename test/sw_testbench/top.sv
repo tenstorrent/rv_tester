@@ -100,6 +100,59 @@ module top
         end
     end
 
+    // Under +dyn_clk_switch every switch must follow +dyn_clk_switch_profile and land
+    // +freq_switch_ncycles TB cycles after the previous one.
+    // The reset-time load of +clk_profile settles before switches are checked.
+    localparam int NUM_SWITCH_PROFILES = int'(NUM_CLK_TABLE_ROWS) - 1;
+    int check_switch_profile = 0;
+    longint unsigned check_switch_ncycles = 0;
+    initial begin
+        void'($value$plusargs("dyn_clk_switch_profile=%d", check_switch_profile));
+        void'($value$plusargs("freq_switch_ncycles=%d", check_switch_ncycles));
+    end
+
+    int unsigned switch_settle_edges = 0;
+    int last_switch_mode = 0;
+    longint unsigned last_switch_clock = 0;
+    int unsigned num_switches = 0;
+    int unsigned num_unordered_switches = 0;
+    always @(posedge clk[TB_CLK_IDX]) begin
+        automatic int mode = int'(tester.clock_mode);
+        automatic int ascending = (last_switch_mode == NUM_SWITCH_PROFILES) ? 1 : last_switch_mode + 1;
+        automatic int descending = (last_switch_mode <= 1) ? NUM_SWITCH_PROFILES : last_switch_mode - 1;
+        automatic longint unsigned gap = tester.clocks - last_switch_clock;
+        if (!check_dyn_clk_switch || tester.rv_tester_reset || tester.rv_tester_reset_d1) begin
+            switch_settle_edges = 2;
+        end else if (switch_settle_edges != 0) begin
+            switch_settle_edges--;
+        end else if (mode != last_switch_mode) begin
+            if (check_switch_profile == 1 && (mode < 1 || mode > NUM_SWITCH_PROFILES || mode == last_switch_mode)) begin
+                $error("random clock switch %0d -> %0d, expected another profile in 1..%0d", last_switch_mode, mode, NUM_SWITCH_PROFILES);
+            end
+            if (check_switch_profile == 2 && mode != descending) begin
+                $error("descending clock switch %0d -> %0d, expected %0d", last_switch_mode, mode, descending);
+            end
+            if (check_switch_profile == 0 && mode != ascending) begin
+                $error("ascending clock switch %0d -> %0d, expected %0d", last_switch_mode, mode, ascending);
+            end
+            if (mode != ascending) num_unordered_switches++;
+            if (num_switches != 0 && check_switch_ncycles != 0 && gap != check_switch_ncycles) begin
+                $error("clock switch %0d -> %0d came %0d TB cycles after the previous one, expected %0d",
+                       last_switch_mode, mode, gap, check_switch_ncycles);
+            end
+            num_switches++;
+            last_switch_clock = tester.clocks;
+        end
+        last_switch_mode = mode;
+    end
+
+    // With five other profiles to pick from, four random switches all land in ascending order with probability (1/5)^4
+    final begin
+        if (check_dyn_clk_switch && check_switch_profile == 1 && num_switches >= 4 && num_unordered_switches == 0) begin
+            $error("%0d random clock switches all followed ascending order", num_switches);
+        end
+    end
+
     /* verilator lint_off WIDTHEXPAND */
     assign core_no_fetch[cvm_topology_gen::mods.TOP.PLATFORM.NHARTS-1:0] = {cvm_topology_gen::mods.TOP.PLATFORM.NHARTS{reset[COLD_RESET_IDX] || reset[WARM_RESET_IDX]}};
     /* verilator lint_on WIDTHEXPAND */
