@@ -1271,11 +1271,14 @@ void bridge::pre_step_interrupt_process(hart_id_t hart, const rv_instr_t& d) {
   // this interrupt, so they stay deferred for this step in the same way as the ucode window.
   if (d.intr) {
     uint64_t dut_intr_bit = intr_mip_bit(d.icause, d.virt_mode);
+    const bool dut_intr_bit_raised_after_last_retire = !d.virt_mode && (intr_during_ucode_ | mip_changed_since_last_step_).test(dut_intr_bit);
     intr_during_ucode_.reset(dut_intr_bit);
     release_imsic_bypass_hold_on_take(d.cycle, dut_intr_bit);
     std::bitset<64> keep_deferred = intr_during_ucode_ | mip_changed_since_last_step_;
     keep_deferred.reset(dut_intr_bit);
     mip_changed_since_last_step_.reset();
+    if (dut_intr_bit_raised_after_last_retire && patch_mode_ == NO_PATCH)
+      pre_step_trap_pending_withhold(hart, d, dut_intr_bit);
     if (w_intr && (w_cause != dut_intr_bit) && keep_deferred.test(w_cause))
       bridge_log(cvm::MEDIUM, "<{}> Whisper cause {} raised after last retire, deferred for DUT cause {}\n", d.cycle, intr_name(w_cause), intr_name(dut_intr_bit));
     defer_interrupt(hart, d.cycle, 0 | keep_deferred.to_ullong());
@@ -1373,6 +1376,32 @@ void bridge::pre_step_trap_pending_restore(hart_id_t hart, const rv_instr_t& d) 
   trap_restored_mip_.set(intr_bit);
 }
 
+// The Whisper deferral mask is indexed by mip bit and gates mip and sip alike. With
+// mideleg[n]=0 and mvien[n]=1, sip[n] aliases mvip[n] while mip[n] is a separate
+// machine-level source, so undeferring bit n for a supervisor-level trap on n also
+// exposes mip[n]. A mip[n] raised after the last DUT retire was not visible when the
+// DUT selected its trap and is withheld from Whisper for this step.
+void bridge::pre_step_trap_pending_withhold(hart_id_t hart, const rv_instr_t& d, uint64_t intr_bit) {
+  const bool dut_trap_to_supervisor = std::any_of(d.csr.begin(), d.csr.end(), [](const csr_t& c) { return c.valid && c.csr_addr == scause.address; });
+  if (!dut_trap_to_supervisor)
+    return;
+
+  uint64_t w_mideleg = 0;
+  peek_resource(hart, 'c', mideleg.address, w_mideleg);
+  if ((w_mideleg >> intr_bit) & 1)
+    return;
+
+  std::bitset<64> w_mip;
+  peek_mip(hart, d.cycle, w_mip);
+  if (!w_mip.test(intr_bit))
+    return;
+
+  bridge_log(cvm::MEDIUM, "<{}> DUT trap on {} at supervisor level, machine-level mip bit raised after last retire withheld for this step\n", d.cycle, intr_name(intr_bit));
+  w_mip.reset(intr_bit);
+  poke_mip(hart, d.cycle, w_mip);
+  trap_withheld_mip_.set(intr_bit);
+}
+
 // Mask interrupts/NMIs raised during the patch so the exit step takes the DUT's entry trap
 void bridge::pre_step_patch_exit_trap_select(hart_id_t hart, const rv_instr_t& d) {
   if (!check_nmi_at_patch_exit_ && !check_intr_at_patch_exit_)
@@ -1402,6 +1431,15 @@ void bridge::pre_step_patch_exit_trap_select(hart_id_t hart, const rv_instr_t& d
 }
 
 void bridge::post_step_interrupt_check(hart_id_t hart, const rv_instr_t& d, const whisper_state_t& w) {
+
+  // Return the bit withheld for this trap step before any early return below.
+  const std::bitset<64> trap_withheld_mip = trap_withheld_mip_;
+  if (trap_withheld_mip.any()) {
+    std::bitset<64> w_mip;
+    peek_mip(hart, d.cycle, w_mip);
+    poke_mip(hart, d.cycle, w_mip | trap_withheld_mip);
+    trap_withheld_mip_.reset();
+  }
 
   // Drop the bit re-raised for this trap step before any early return below.
   if (trap_restored_mip_.any()) {
@@ -1495,6 +1533,14 @@ void bridge::post_step_interrupt_check(hart_id_t hart, const rv_instr_t& d, cons
       deferred_intr_age_.clear();
       defer_interrupt(hart, d.cycle, 0);
     }
+  }
+
+  // The returned bit is still ahead of the DUT, so it is deferred again: the next DUT
+  // interrupt or xRET undefers it and max_pend_intr_age bounds the wait.
+  if (trap_withheld_mip.any()) {
+    uint64_t w_defer_mip = 0;
+    peek_deferred_interrupts(hart, w_defer_mip);
+    defer_interrupt(hart, d.cycle, w_defer_mip | trap_withheld_mip.to_ullong());
   }
 
   if (poke_time_csr_post_step_) {
