@@ -63,12 +63,8 @@ void debugger::configure() {
 }
 
 debugger::~debugger() {
-  if (FLAGS_metrics) {
-    cvm::log(cvm::NONE, "INFO_PASS_METRIC:{{\"dm_rand_snippets_mode\": \"{}\"}}\n", FLAGS_random_dbg_entry);
-    if (FLAGS_random_dbg_entry) {
-      cvm::log(cvm::NONE, "INFO_PASS_METRIC:{{\"dm_rand_snippets_max_count\": \"{}\"}}\n", FLAGS_dbg_max_snippets);
-      cvm::log(cvm::NONE, "INFO_PASS_METRIC:{{\"dm_rand_snippets_delay\": \"{}_{}\"}}\n", FLAGS_dbg_delay_min, FLAGS_dbg_delay_max);
-    }
+  // Only reported when a snippet was driven: this is the only record of which snippets ran
+  if (FLAGS_metrics && !dbg_snippets_name.empty()) {
     cvm::log(cvm::NONE, "INFO_PASS_METRIC:{{\"dm_rand_snippets_name\": \"{}\"}}\n", dbg_snippets_name);
   }
 }
