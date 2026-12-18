@@ -77,6 +77,7 @@ DEFINE_bool(hyp_save_restore_en, true, "Save/restore hypervisor masked CSRs on m
 DEFINE_string(hyp_masked_csr, "", "CSRs saved/restored on misa.H transition with their misa.H masked fields. Format: addr:mask,addr:mask");
 DEFINE_bool(translation_check, false, "Do VA-PA translation check");
 DEFINE_bool(emulate_debug_mode, true, "Emulate debug mode by forcing whisper to be in sync with DUT");
+DEFINE_bool(debug_trigger_step, false, "With +debugrom, step whisper on a trigger debug entry so that it fires the trigger itself");
 DEFINE_bool(delay_satp_update, false, "Delay satp update till next sfence.vma");
 DEFINE_bool(cov, false, "Enable Arch coverage");
 DEFINE_string(archsample_lib_path, "", "Path to libarchsample.so");
@@ -1051,6 +1052,25 @@ void bridge::check_debug_mode_entry_via_ebreak(const rv_instr_t& instr) {
 void bridge::pre_step_debug_entry(hart_id_t hart, const rv_instr_t& d) {
   if (!FLAGS_debugrom || !(d.excp && d.ecause == CUSTOM_DBG_ENTRY))
     return;
+  if (FLAGS_debug_trigger_step && !debug_mode_ && patch_mode_ == NO_PATCH) {
+    constexpr uint64_t dcsr_cause_trigger = 2;
+    uint64_t dut_cause = 0;
+    for (const auto& csr : d.csr)
+      if (csr.valid && csr.csr_addr == dcsr.address)
+        dut_cause = (csr.csr_wdata >> 6) & 0x7;
+    uint64_t iss_pc = 0;
+    if (dut_cause == dcsr_cause_trigger)
+      peek_resource(hart, 'p', 0, iss_pc);
+    // Whisper is still at the instruction the DUT did not execute: its own step fires the trigger (hit bit, cause).
+    if (dut_cause == dcsr_cause_trigger && iss_pc == d.pc.pc_rdata) {
+      bridge_log(cvm::MEDIUM, "<{}> Trigger debug entry at {:#x}, stepping whisper to fire the trigger\n", d.cycle, d.pc.pc_rdata);
+      whisper_state_t w{.tag = d.tag, .time = d.cycle};
+      step(hart, w);
+      step_++;
+      if (!w.is_cancelled || w.trap)
+        error("Hart {}: Whisper did not enter debug mode on the trigger the DUT took at {:#x}\n", hart, d.pc.pc_rdata);
+    }
+  }
   rv_debug_t debug{.enter = true, .exit = false, .cycle = d.cycle, .hart = d.hart};
   enter_debug_mode(debug);
   // TODO: Remove DPC/DCSR poke when Whisper models icount post-trigger correctly.
