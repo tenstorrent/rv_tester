@@ -110,6 +110,7 @@ def cosim_gen(name, packet, csr_param, topology, harness, project_overrides_cc, 
         name = cosim_sv,
         srcs = ["@rv_tester//src/cosim:cosim.sv"],
         deps = [
+            "@rv_tester//src:rv_tester_lib",  # rv_tester_plusarg_read_once
             "@cvm//:plusargs_sv",
             "@cvm//:topology_sv",
             "@cvm//:registry_sv",

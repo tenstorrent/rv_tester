@@ -230,3 +230,24 @@ module rv_tester_fifo #(
     else $error("popping when fifo is empty");
 
 endmodule
+
+// Read-once gate for plusarg DPI reads in reset-gated TB blocks (RVBBL-10126).
+//   do_read = active && (!loaded || rearm);  loaded <= active  (posedge clk)
+// Fires on the first cycle of each `active` window, and on `rearm` inside it.
+// Hookups: .active(in_reset), .rearm(sys_reset[<clk idx>])  or  .active(reset_n), .rearm(1'b0)
+module rv_tester_plusarg_read_once (
+  input  logic clk,
+  input  logic active,
+  input  logic rearm,
+  output logic do_read
+);
+
+  bit loaded;  // 0 at time 0 (VCS, Verilator, ZeBu)
+
+  always @(posedge clk) begin
+    loaded <= active;
+  end
+
+  assign do_read = active && (!loaded || rearm);
+
+endmodule
