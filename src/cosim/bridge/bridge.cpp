@@ -4135,10 +4135,18 @@ void bridge::report_metrics() {
     std::transform(es_lower.begin(), es_lower.end(), es_lower.begin(), [](unsigned char c) { return std::tolower(c); });
     print(cvm::NONE, "INFO_PASS_METRIC:{{\"hart{}_num_exceptions_{}\": {}}}\n", id_, es_lower, num_exceptions_[e]);
   };
-  for (const auto& [e, es] : excp_to_string)
+  for (const auto& [e, es] : excp_to_string) {
+    // The ecall counts are not reported: every test uses ecall for privilege switches
+    if (e == ECALL_U || e == ECALL_S || e == ECALL_M)
+      continue;
     print_excp_metric(e, es);
-  for (const auto& [e, es] : custom_excp_to_string)
+  }
+  for (const auto& [e, es] : custom_excp_to_string) {
+    // The custom vector exception counts are not reported
+    if (e == CUSTOM_VLZERO_EXCP || e == CUSTOM_VEC_CMODE || e == CUSTOM_MC2_VEC_CMODE)
+      continue;
     print_excp_metric(static_cast<excp>(e), es);
+  }
   print(cvm::NONE, "INFO_PASS_METRIC:{{\"hart{}_num_exceptions_insn_err_access_fault\": {}}}\n", id_, num_exceptions_insn_err_access_fault_);
   print(cvm::NONE, "INFO_PASS_METRIC:{{\"hart{}_num_exceptions_ld_err_access_fault\": {}}}\n", id_, num_exceptions_ld_err_access_fault_);
   print(cvm::NONE, "INFO_PASS_METRIC:{{\"hart{}_num_exceptions_late_st_err_access_fault\": {}}}\n", id_, num_exceptions_late_st_err_access_fault_);
