@@ -48,7 +48,7 @@ public:
   };
 
   bridge(int num_harts, int xlen, int vlen, cvm::topology::loc_t loc, unsigned id);
-  ~bridge();
+  ~bridge() override;
 
   void configure();
   // DUT Interface API
@@ -62,11 +62,11 @@ public:
   //   - Table Walks
   //   - Exceptions/interrupt
   virtual void process_dut_excp(hart_id_t hart, uint64_t cause, uint64_t order, uint64_t vec_cmode_first_tag);
-  virtual void process_dut_instr_retire(hart_id_t hart, rv_instr_t& d) override;
-  virtual void process_steps(hart_id_t hart, uint32_t n_retire, uint64_t cycle, uint64_t steps, uint64_t skips, uint64_t final_steps) override;
-  virtual void process_dut_instr_group_retire(hart_id_t hart, rv_instr_group_t& d) override;
-  virtual void process_dut_csr_hw_update(hart_id_t hart, csr_t& c) override;
-  virtual void process_counter_overflow(csr_t& c) override;
+  void process_dut_instr_retire(hart_id_t hart, rv_instr_t& d) override;
+  void process_steps(hart_id_t hart, uint32_t n_retire, uint64_t cycle, uint64_t steps, uint64_t skips, uint64_t final_steps) override;
+  void process_dut_instr_group_retire(hart_id_t hart, rv_instr_group_t& d) override;
+  void process_dut_csr_hw_update(hart_id_t hart, csr_t& c) override;
+  void process_counter_overflow(csr_t& c) override;
   virtual void process_compare_gp_regs(hart_id_t hart, uint64_t cycle, const std::array<std::uint64_t, 32>& array);
   virtual void process_compare_fp_regs(hart_id_t hart, uint64_t cycle, const std::array<std::uint64_t, 32>& array);
   virtual void process_compare_vc_regs(hart_id_t hart, uint64_t cycle, const std::array<std::bitset<256>, 32>& array);
@@ -76,25 +76,25 @@ public:
   //   - Read (Ld completion)
   //   - Insert (St merge buffer insertion)
   //   - Write (St cache write)
-  virtual void process_dut_mcm_read(hart_id_t hart, mem_t& m, bool cache) override;
-  virtual void process_dut_mcm_insert(hart_id_t hart, mem_t& m) override;
-  virtual void process_dut_mcm_bypass(hart_id_t hart, mem_t& m, bool cache) override;
-  virtual void process_dut_mcm_write(hart_id_t hart, mem_cl_t& m) override;
-  virtual void process_dut_mcm_ifetch(hart_id_t hart, mem_t& m) override;
-  virtual void process_dut_mcm_ievict(hart_id_t hart, mem_t& m) override;
+  void process_dut_mcm_read(hart_id_t hart, mem_t& m, bool cache) override;
+  void process_dut_mcm_insert(hart_id_t hart, mem_t& m) override;
+  void process_dut_mcm_bypass(hart_id_t hart, mem_t& m, bool cache) override;
+  void process_dut_mcm_write(hart_id_t hart, mem_cl_t& m) override;
+  void process_dut_mcm_ifetch(hart_id_t hart, mem_t& m) override;
+  void process_dut_mcm_ievict(hart_id_t hart, mem_t& m) override;
 
   // Interrupts
-  virtual void process_dut_nmi(hart_id_t hart, rv_nmi_t& n) override;
-  virtual void process_dut_interrupt(hart_id_t hart, rv_intr_t& i) override;
-  virtual void process_dut_timer(hart_id_t hart, rv_intr_t& i) override;
-  virtual void process_dut_mtip(hart_id_t hart, uint64_t cycle, bool mtip, bool intr_during_ucode) override;
-  virtual void process_dut_imsic_msi(hart_id_t hart, mem_t& m) override;
+  void process_dut_nmi(hart_id_t hart, rv_nmi_t& n) override;
+  void process_dut_interrupt(hart_id_t hart, rv_intr_t& i) override;
+  void process_dut_timer(hart_id_t hart, rv_intr_t& i) override;
+  void process_dut_mtip(hart_id_t hart, uint64_t cycle, bool mtip, bool intr_during_ucode) override;
+  void process_dut_imsic_msi(hart_id_t hart, mem_t& m) override;
   void process_imsic_bypass_bracket(hart_id_t hart, const imsic_bypass_bracket& bracket);
 
   // Debug mode
-  virtual void enter_debug_mode(rv_debug_t& d) override;
-  virtual void exit_debug_mode(rv_debug_t& d) override;
-  virtual void process_debug_haltreq(bool haltreq) override;
+  void enter_debug_mode(rv_debug_t& d) override;
+  void exit_debug_mode(rv_debug_t& d) override;
+  void process_debug_haltreq(bool haltreq) override;
 
   void reset(bool rebuild_whisper = false);
   void csr_init();

@@ -124,9 +124,9 @@ public:
     return parse_status_;
   }
 
-  void add_entry(std::string base_str, std::string type, std::string tag, uint64_t base, uint64_t size, nlohmann::json attributes) {
+  void add_entry(std::string base_str, std::string type, const std::string& tag, uint64_t base, uint64_t size, nlohmann::json attributes) {
     uint64_t end = base + size - 1;
-    memmap_entry_t memory(base_str, base, size, type, tag, end, attributes);
+    memmap_entry_t memory(std::move(base_str), base, size, std::move(type), tag, end, std::move(attributes));
     memmap_[tag] = memory;
   }
 

@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 module interrupts
-  import rv_tester_params::*;
   #(
     parameter int NUM = -1,
     `TOPOLOGY,
@@ -20,9 +19,9 @@ module interrupts
    `RV_TESTER_TRANSACTIONS_INTERRUPTS_OUTPUT_PORTS
    );
 
-  parameter int unsigned location = cvm_topology_gen::get_location (cvm_topology_gen::mods.TOP.PLATFORM.INTERRUPTS.ID, NUM);
+  localparam int unsigned LOCATION = cvm_topology_gen::get_location (cvm_topology_gen::mods.TOP.PLATFORM.INTERRUPTS.ID, NUM);
 
-  `CVM_REGISTRY_SET_SCOPE(location)
+  `CVM_REGISTRY_SET_SCOPE(LOCATION)
 
   always @(posedge clk) begin
     if (sys_reset) begin
@@ -72,14 +71,14 @@ module interrupts
   // m_nmi_assert_tick
   logic nmi_assert_tick;
   rv_tester_tick_generator #(.NAME("nmi")) nmi_assert_tick_generator (.clk(clk), .reset(reset || !boot_done), .inhibit(nmi_asserted), .tick(nmi_assert_tick), .last());
-  assign m_nmi_assert_ticks[0].valid = nmi_assert_tick & (location != cvm_topology::nil);
-  assign m_nmi_assert_ticks[0].data.location = location;
+  assign m_nmi_assert_ticks[0].valid = nmi_assert_tick & (LOCATION != cvm_topology::nil);
+  assign m_nmi_assert_ticks[0].data.location = LOCATION;
 
   // m_mti_assert_tick
   logic mti_assert_tick;
   rv_tester_tick_generator #(.NAME("mti")) mti_assert_tick_generator (.clk(clk), .reset(reset || !boot_done), .inhibit(mti_asserted), .tick(mti_assert_tick), .last());
-  assign m_mti_assert_ticks[0].valid = mti_assert_tick & (location != cvm_topology::nil);
-  assign m_mti_assert_ticks[0].data.location = location;
+  assign m_mti_assert_ticks[0].valid = mti_assert_tick & (LOCATION != cvm_topology::nil);
+  assign m_mti_assert_ticks[0].data.location = LOCATION;
 
   // -------------------------
   // C++->SV Callbacks

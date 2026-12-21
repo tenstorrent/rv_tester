@@ -22,6 +22,8 @@ cc_library(
         "@fmt//:fmt",
         "//src/common:transactor",
     ],
+    # Both sources are vendored from Spike.
+    tags = ["no-clang-tidy"],
     alwayslink = True,
     linkstatic = True,
     strip_include_prefix = ".",

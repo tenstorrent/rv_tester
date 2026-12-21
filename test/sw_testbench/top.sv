@@ -47,6 +47,7 @@ module top
         .TOPOLOGY(cvm_topology_gen::topology_t),
         .topology(cvm_topology_gen::mods)
     ) tester (
+        // rvt_lint: waive wildcard_port_conn -- the harness connects the RV_TESTER_VARS bundle by name
         .*
     );
 
@@ -56,8 +57,9 @@ module top
     // profile's frequency once cold reset is released. Under +dyn_clk_switch a
     // clock may only be off for a few edges after a switch that changed its own
     // frequency.
-    localparam int unsigned NUM_CLK_TABLE_ROWS = $bits(CLK_PROFILE_FREQ_MHZ) / (NCLKS * 32);
-    localparam bit [NUM_CLK_TABLE_ROWS-1:0][NCLKS-1:0][31:0] CLK_FREQ_TABLE = CLK_PROFILE_FREQ_MHZ;
+    localparam int unsigned NUM_CLK_TABLE_ROWS = $bits(CLK_PROFILE_FREQ_MHZ) / (int'(NCLKS) * 32);
+    typedef bit [NUM_CLK_TABLE_ROWS-1:0][NCLKS-1:0][31:0] clk_freq_table_t;
+    localparam clk_freq_table_t CLK_FREQ_TABLE = clk_freq_table_t'(CLK_PROFILE_FREQ_MHZ);
     localparam int unsigned CLK_SETTLE_EDGES = 4;
     int check_clk_profile = 0;
     bit check_dyn_clk_switch = '0;
@@ -78,6 +80,7 @@ module top
         realtime last_edge = 0;
         int last_mode = -1;
         int unsigned settle_edges = 0;
+        // rvt_lint: waive-start blocking_in_seq -- checker state is private to this block and read back in the same evaluation
         always @(posedge clk[c]) begin
             automatic int mode = check_dyn_clk_switch ? int'(tester.clock_mode) : check_clk_profile;
             automatic realtime expected = expected_clk_period(mode, c);
@@ -98,6 +101,7 @@ module top
             last_mode = mode;
             last_edge = $realtime;
         end
+        // rvt_lint: waive-stop blocking_in_seq
     end
 
     // Under +dyn_clk_switch every switch must follow +dyn_clk_switch_profile and land
@@ -116,6 +120,7 @@ module top
     longint unsigned last_switch_clock = 0;
     int unsigned num_switches = 0;
     int unsigned num_unordered_switches = 0;
+    // rvt_lint: waive-start blocking_in_seq -- checker state is private to this block and read back in the same evaluation
     always @(posedge clk[TB_CLK_IDX]) begin
         automatic int mode = int'(tester.clock_mode);
         automatic int ascending = (last_switch_mode == NUM_SWITCH_PROFILES) ? 1 : last_switch_mode + 1;
@@ -145,6 +150,7 @@ module top
         end
         last_switch_mode = mode;
     end
+    // rvt_lint: waive-stop blocking_in_seq
 
     // With five other profiles to pick from, four random switches all land in ascending order with probability (1/5)^4
     final begin
@@ -166,11 +172,11 @@ module top
 
     rv_tester_params::rvfi_t [rv_tester_params::TOTAL_NRETS-1:0] rvfi_next;
 
-    function automatic void write_rvfi(byte unsigned valid, int unsigned order, int unsigned hartid, int unsigned nretid, int unsigned insn, longint unsigned pc,
+    function automatic void write_rvfi(byte unsigned valid, int unsigned rvfi_order, int unsigned hartid, int unsigned nretid, int unsigned insn, longint unsigned pc,
                                        byte unsigned rd_addr, longint unsigned rd_wdata);
         int unsigned idx = cvm_topology_gen::mods.TOP.PLATFORM.COSIM.RVFI.NRETS_CUMSUM[hartid] + nretid;
         rvfi_next[idx].valid = (valid != '0);
-        rvfi_next[idx].order = {32'h0, order};
+        rvfi_next[idx].order = {32'h0, rvfi_order};
         rvfi_next[idx].hart = hartid[HARTLEN-1:0];
         rvfi_next[idx].pc_rdata = pc;
         rvfi_next[idx].insn = insn;
@@ -196,9 +202,9 @@ module top
         rvfi_next[idx].mem_attr = attr;
     endfunction
 
-    function automatic void write_rvfi_trap(int unsigned order, int unsigned hartid, longint unsigned pc, longint unsigned cause);
+    function automatic void write_rvfi_trap(int unsigned rvfi_order, int unsigned hartid, longint unsigned pc, longint unsigned cause);
         int unsigned idx = cvm_topology_gen::mods.TOP.PLATFORM.COSIM.RVFI.NRETS_CUMSUM[hartid];
-        write_rvfi(1, order, hartid, 0, 0, pc, 0, 0);
+        write_rvfi(1, rvfi_order, hartid, 0, 0, pc, 0, 0);
         rvfi_next[idx].trap = '1;
         rvfi_next[idx].cause = cause;
     endfunction
@@ -233,7 +239,7 @@ module top
     assign uvm_done = '1;
   `endif 
 
-    for (genvar i = 0; i < cvm_topology_gen::mods.TOP.PLATFORM.NHARTS; i++) begin
+    for (genvar i = 0; i < cvm_topology_gen::mods.TOP.PLATFORM.NHARTS; i++) begin : g_debug_mode
       assign debug_mode[i] = '0;
     end
 

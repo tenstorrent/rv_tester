@@ -11,6 +11,7 @@
 #include "rvfi_plusargs.h"
 #include "bridge_plusargs.h"
 #include <bitset>
+#include <utility>
 #include <vector>
 #include <algorithm>
 #include <cassert>
@@ -20,7 +21,7 @@ DEFINE_bool(mcm, true, "Enable mcm");
 static constexpr uint64_t RVFI_PATCH_MODE = 0x4;
 
 mcmi::mcmi(cvm::topology::loc_t loc, unsigned id, std::shared_ptr<bridge> bridge)
-    : log("h" + std::to_string(id) + "_dut_mcmi.log"), loc_(loc), id_(id), bridge_(bridge) {
+    : log("h" + std::to_string(id) + "_dut_mcmi.log"), loc_(loc), id_(id), bridge_(std::move(bridge)) {
 
   cvm::log(cvm::MEDIUM, "[MCMI loc {} id{}] Constructing mcm...\n", loc_, id_);
 }
@@ -92,7 +93,7 @@ void mcmi::process(const rv_tester_transactions::cosim::m_trap<>& m_trap) {
       patch_lo_tag_ = 0;
       patch_hi_tag_ = 0;
     } else if ((ecause_ == CUSTOM_VEC_CMODE) || (ecause_ == CUSTOM_MC2_VEC_CMODE)) {
-      if (!(vec_cmode_ && (m_trap.pc_addr == vec_cmode_pc_addr_))) {
+      if (!vec_cmode_ || (m_trap.pc_addr != vec_cmode_pc_addr_)) {
         vec_cmode_ = true;                   // RVTOOLS-3265, RVTOOLS-3479: Adjust tag for conservative mode vector instructions
         vec_cmode_first_tag_ = m_trap.order; // Capture the tag and use it for all activity related to the vector instruction
         vec_cmode_pc_addr_ = m_trap.pc_addr;
@@ -722,6 +723,7 @@ bool mcmi::patch_fetch_access(uint64_t addr) {
 
 // mdecode ONLY. Drop DM-window decodes so whisper keeps the poked debug opcode.
 bool mcmi::debug_fetch_access(uint64_t addr) {
+  // NOLINTNEXTLINE(misc-redundant-expression): both bounds come from project_overrides.yaml and are equal when no debug window is configured.
   return addr >= debug_mem_lo && addr < debug_mem_hi;
 }
 
@@ -776,11 +778,7 @@ bool mcmi::sc_failed(mem_t& write) {
 
   mem_t m = sc_result_.at(write.tag);
 
-  if (m.data == 0x0) {
-    return false;
-  }
-
-  return true;
+  return m.data != 0x0;
 }
 
 void mcmi::process_amo(mem_t& read) {

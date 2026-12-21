@@ -29,7 +29,7 @@ public:
   /// Range of addresses reserved is: [addr, addr + 0xbfff]
   post_si_pcietc_helper(const std::string& tag, uint64_t addr, unsigned hartCount, cvm::topology::loc_t loc);
   // Destructor.
-  virtual ~post_si_pcietc_helper();
+  ~post_si_pcietc_helper() override;
 
   // Copy n bytes from the given integer, x, to the data iterator
   // following little endian convention. If n is larger than the size
@@ -51,8 +51,8 @@ public:
 
   void read_dev(uint64_t addr, size_t length, data_t& data) override;
 
-  virtual void write(uint64_t addr, size_t length, const data_t& data,
-                     const strb_t& strb) override;
+  void write(uint64_t addr, size_t length, const data_t& data,
+             const strb_t& strb) override;
   void reset() override {
   }
 

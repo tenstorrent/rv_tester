@@ -178,7 +178,7 @@ void sysmod::configure() {
           w.flag->notify_one();
           co_return;
         };
-        cvm::registry::messenger.fork(task, this, std::move(t));
+        cvm::registry::messenger.fork(task, this, t);
       });
 
   uint32_t num_harts = cvm::topology::attr(cvm::topology::get_from_type("PLATFORM", 0), "NHARTS").second;
@@ -206,7 +206,7 @@ void sysmod::configure() {
           w.flag->notify_one();
           co_return;
         };
-        cvm::registry::messenger.fork(task, this, std::move(t));
+        cvm::registry::messenger.fork(task, this, t);
       });
 
   auto sources = cvm::topology::get_from_type("PLATFORM_TRANSACTOR");
@@ -242,7 +242,7 @@ void sysmod::configure() {
   cvm::registry::messenger.connect<transactor::write_t>(snoop_gen_loc, [this](transactor::write_t w) { return this->eot_backdoor_write(w); });
   cvm::registry::messenger.connect<htif::terminate_t>(platform_loc, [this](htif::terminate_t t) { return this->terminate(t); });
   cvm::registry::messenger.connect<rv_tester::test_started>(platform_loc, [this](rv_tester::test_started t) { return this->actual_test_started(t); });
-  cosim_init_ = FLAGS_cosim ? false : true; // this will be set once bridge is init
+  cosim_init_ = !FLAGS_cosim; // this will be set once bridge is init
   // Harvesting plusargs now handled by harvesting module
   // Reset configuration
   reset();
@@ -466,8 +466,8 @@ void sysmod::reset() {
   load_cplfw(FLAGS_cplfw_path);
   set_secure_region(FLAGS_stee_secure_region);
 }
-void sysmod::set_secure_region(std::string region) {
-  if (region == "")
+void sysmod::set_secure_region(const std::string& region) {
+  if (region.empty())
     return;
   stee = true;
   std::vector<std::string> secure_region = cosim_util::split_string(region, ":");
@@ -500,7 +500,7 @@ sysmod::create_aplic() const {
       throw std::runtime_error("Domain " + tag + " does not have attributes");
     }
 
-    const auto parent_json = attributes.at("parent");
+    const auto& parent_json = attributes.at("parent");
     const std::optional<std::string> parent = parent_json.is_null() ? static_cast<std::optional<std::string>>(std::nullopt) : parent_json.template get<std::string>();
     const size_t child_index = attributes.at("child_index");
     const auto privilege = attributes.at("is_machine") ? TT_APLIC::Privilege::Machine : TT_APLIC::Privilege::Supervisor;
@@ -652,10 +652,10 @@ void sysmod::compose() {
         //     [&](jtag_driver::jtag_data_t i) { return this->jtag_req(i); });
         cvm::registry::messenger.connect<uc_helper::uc_helper_write_t>(
             loc_,
-            [&](uc_helper::uc_helper_write_t i) { return this->uc_helper_backdoor_write(i); });
+            [&](const uc_helper::uc_helper_write_t& i) { return this->uc_helper_backdoor_write(i); });
         cvm::registry::messenger.connect<uc_helper::uc_helper_read_req_t>(
             loc_,
-            [&](uc_helper::uc_helper_read_req_t i) { return this->uc_helper_backdoor_read(i); });
+            [&](const uc_helper::uc_helper_read_req_t& i) { return this->uc_helper_backdoor_read(i); });
 
       } else if (type == "aplic_domain") {
         device = std::make_unique<aplic_device>(tag, base, size, loc_, aplic);
@@ -683,7 +683,7 @@ void sysmod::compose() {
     fallback_null_dev_ = std::make_unique<null_dev>("fallback_null_dev", 0, 0, loc_);
     fallback_null_dev_->configure();
 
-    assert(masters.size() > 0);
+    assert(!masters.empty());
 
     // Configure uninitialized read callbacks for memory devices
     configure_uninit_read_callbacks();
@@ -747,7 +747,7 @@ void sysmod::add_device(std::shared_ptr<device> d) {
 
 void sysmod::load_io(const std::string& io) {
 
-  if (io == "")
+  if (io.empty())
     return;
 
   std::stringstream ss(io);
@@ -775,7 +775,7 @@ void sysmod::load_io(const std::string& io) {
   }
 }
 
-bool sysmod::bin_load(const std::string load, bool lz4_compressed) {
+bool sysmod::bin_load(const std::string& load, bool lz4_compressed) {
   uint64_t offset = 0;
   std::string file = load;
 
@@ -802,7 +802,7 @@ void sysmod::load_prog(const std::string& hex, const std::string& load, const st
     if (type != "memory")
       continue;
 
-    if (load != "") {
+    if (!load.empty()) {
       cvm::log(cvm::MEDIUM, "Loading {}\n", load);
       if (not dev(tag) or not dynamic_cast<sysmod_mem&>(*dev(tag)).init_elf(load)) {
         cvm::log(cvm::ERROR, "[sysmod] Failed to load program\n");
@@ -811,7 +811,7 @@ void sysmod::load_prog(const std::string& hex, const std::string& load, const st
       cvm::log(cvm::MEDIUM, "Loading {} complete\n", load);
     }
 
-    if (hex != "") {
+    if (!hex.empty()) {
       cvm::log(cvm::MEDIUM, "Loading {}\n", hex);
       if (not dev(tag) or not dynamic_cast<sysmod_mem&>(*dev(tag)).init_hex(hex)) {
         cvm::log(cvm::ERROR, "[sysmod] No memory defined\n");
@@ -835,9 +835,9 @@ void sysmod::load_prog(const std::string& hex, const std::string& load, const st
       cvm::log(cvm::MEDIUM, "Parsing {} complete\n", flag);
     };
 
-    if (lz4 != "")
+    if (!lz4.empty())
       parse_bin(lz4, true);
-    if (bin != "")
+    if (!bin.empty())
       parse_bin(bin, false);
 
     return;
@@ -847,7 +847,7 @@ void sysmod::load_prog(const std::string& hex, const std::string& load, const st
 }
 
 void sysmod::load_prog_easy(const rv_tester_transactions::cosim::m_rvfi<>& m_rvfi) {
-  if ((FLAGS_whisper_loadfrom != "") && m_rvfi.init_jalr_seen && !prog_loaded) {
+  if ((!FLAGS_whisper_loadfrom.empty()) && m_rvfi.init_jalr_seen && !prog_loaded) {
     cvm::log(cvm::MEDIUM, "Exec load_prog_easy {}\n", m_rvfi.cycle);
     load_prog(FLAGS_hex, FLAGS_load, FLAGS_load_lz4, FLAGS_load_bin);
     prog_loaded = true;
@@ -856,7 +856,7 @@ void sysmod::load_prog_easy(const rv_tester_transactions::cosim::m_rvfi<>& m_rvf
 
 void sysmod::load_boot(const std::string& boot) {
 
-  if (FLAGS_bootrom && boot != "") {
+  if (FLAGS_bootrom && !boot.empty()) {
     cvm::log(cvm::MEDIUM, "Loading {}\n", boot);
     if (boot.substr(boot.length() - 3) == "elf") {
       if (not dev("boot") or not dynamic_cast<sysmod_mem&>(*dev("boot")).init_elf(boot)) {
@@ -875,7 +875,7 @@ void sysmod::load_boot(const std::string& boot) {
 
 void sysmod::load_debugrom(const std::string& debugrom) {
 
-  if (FLAGS_debugrom && debugrom != "") {
+  if (FLAGS_debugrom && !debugrom.empty()) {
     cvm::log(cvm::MEDIUM, "Loading debug ROM {}\n", debugrom);
     if (debugrom.substr(debugrom.length() - 3) == "elf") {
       if (not dev("dm") or not dynamic_cast<sysmod_mem&>(*dev("dm")).init_elf(debugrom)) {
@@ -894,7 +894,7 @@ void sysmod::load_debugrom(const std::string& debugrom) {
 
 void sysmod::load_cplfw(const std::string& cplfw) {
 
-  if (FLAGS_cplfw && cplfw != "") {
+  if (FLAGS_cplfw && !cplfw.empty()) {
     cvm::log(cvm::MEDIUM, "Loading {}\n", cplfw);
     if (cplfw.substr(cplfw.length() - 3) == "elf") {
       if (not dev("memory") or not dynamic_cast<sysmod_mem&>(*dev("memory")).init_elf(cplfw)) {
@@ -1079,6 +1079,5 @@ void backdoor_write(uint64_t address, uint64_t data) {
   auto loc_ = cvm::topology::get_from_hierarchy("TOP.PLATFORM.SYSMOD", 0);
   cvm::registry::messenger.signal_async<sysmod::backdoor_write_t>(loc_, sysmod::backdoor_write_t{address, data, 8, &flag});
   flag.wait(false);
-  return;
 }
 }

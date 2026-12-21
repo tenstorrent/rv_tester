@@ -80,7 +80,6 @@ void clint::read(const transactor::read_t& r, data_t& data) {
   unsigned hartIx = offset / 8;
   uint64_t dword = hartIx < hartCount_ ? timeCompare_.at(hartIx) : 0;
   serializeInt(dword, length, data);
-  return;
 }
 
 void clint::write(const transactor::write_t& w) {

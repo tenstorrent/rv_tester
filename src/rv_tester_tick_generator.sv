@@ -44,6 +44,7 @@ module rv_tester_tick_generator
     end else if (reset_d1 & ~reset) begin
       // On reset release, initialize random values
       /* verilator lint_off BLKSEQ */
+      // rvt_lint: waive-start blocking_in_seq -- the drawn values are displayed and added to nxt_clock in the same evaluation
       en = cvm_plusargs::get_bool(EN) != 0;
       if (en) begin
         count = cvm_rand::get(COUNT);
@@ -54,6 +55,7 @@ module rv_tester_tick_generator
         tick_count <= 0;
         nxt_clock <= clocks + interval;
       end
+      // rvt_lint: waive-stop blocking_in_seq
       /* verilator lint_on BLKSEQ */
     end else begin
       // Handle tick generation
@@ -68,8 +70,10 @@ module rv_tester_tick_generator
         if (clocks >= nxt_clock + width && generating_tick) begin
           // Re-randomize interval and width after each tick
           /* verilator lint_off BLKSEQ */
+          // rvt_lint: waive-start blocking_in_seq -- the new interval is added to nxt_clock in the same evaluation
           interval = cvm_rand::get(INTERVAL);
           width = cvm_rand::get(WIDTH);
+          // rvt_lint: waive-stop blocking_in_seq
           /* verilator lint_on BLKSEQ */
 
           // Move to the next tick after the width is reached

@@ -59,6 +59,5 @@ std::uint8_t axi_sw_flush(cvm::topology::loc_t loc, std::uint64_t clock, axi_sw_
 
 void axi_sw_reorder_flush(cvm::topology::loc_t loc) {
   cvm::registry::messenger.signal<axi_sw_defs::reorder_q_flush_t>(loc, axi_sw_defs::reorder_q_flush_t{});
-  return;
 }
 }

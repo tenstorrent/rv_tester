@@ -21,7 +21,7 @@ void sep_entropy_fifo::read(const transactor::read_t& r, data_t& data) {
   uint64_t dword = 0;
   if (pa == fifo_base) {
     dword = fifo_.size();
-    if (!fifo_.size())
+    if (fifo_.empty())
       fill_fifo();
   } else {
     if ((pa + length) > (fifo_base + fifo_size)) {

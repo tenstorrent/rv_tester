@@ -34,8 +34,8 @@ public:
     uint64_t phys_addr;
     bool is_fetch;
     iss_select_s() {}
-    iss_select_s(AddrType c, const std::string d, uint64_t v, uint64_t p) { init(c, d, v, p); }
-    void init(AddrType c, const std::string d, uint64_t v, uint64_t p) {
+    iss_select_s(AddrType c, const std::string& d, uint64_t v, uint64_t p) { init(c, d, v, p); }
+    void init(AddrType c, const std::string& d, uint64_t v, uint64_t p) {
       type = c;
       disasm = d;
       virt_addr = v;
@@ -105,7 +105,7 @@ public:
   //
   std::vector<iss_select_s> get_iss_select(uint32_t hart = 0) { return rand_addrs_map_[hart].rand_addrs; }
 
-  static bool constructSystem(std::shared_ptr<WdRiscv::Session<URV>>&, std::shared_ptr<WdRiscv::System<URV>>&, WdRiscv::Args&, uint16_t ncores, bool standalone, std::string logfile = "");
+  static bool constructSystem(std::shared_ptr<WdRiscv::Session<URV>>&, std::shared_ptr<WdRiscv::System<URV>>&, WdRiscv::Args&, uint16_t ncores, bool standalone, const std::string& logfile = "");
   static std::string overrideWhisperJson(bool standalone);
   int whisperConnect();
   bool whisperConnected();

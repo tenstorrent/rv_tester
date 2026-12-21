@@ -9,6 +9,7 @@
 #include <cassert>
 #include <cstdint>
 #include <atomic>
+#include <utility>
 #include <vector>
 #include <thread>
 #include <string>
@@ -152,10 +153,10 @@ void whisperClient<URV>::configure() {
   cvm::registry::messenger.procedure<whisperSimpleStepRPC>(loc_, [this](int hart, uint64_t& pc, uint32_t& instruction, unsigned& changeCount) { return this->whisperSimpleStep(hart, pc, instruction, changeCount); });
   cvm::registry::messenger.procedure<whisperChangeRPC>(loc_, [this](int hart, uint32_t& resource, uint64_t& addr, uint64_t& value, bool& valid) { return this->whisperChange(hart, resource, addr, value, valid); });
   cvm::registry::messenger.procedure<whisperMcmReadRPC>(loc_, [this](int hart, uint64_t time, uint64_t instrTag, uint64_t addr, unsigned size, uint64_t value, unsigned elemIx, unsigned field, bool cache, bool& valid) { return this->whisperMcmRead(hart, time, instrTag, addr, size, value, elemIx, field, cache, valid); });
-  cvm::registry::messenger.procedure<whisperMcmVecReadRPC>(loc_, [this](int hart, uint64_t time, uint64_t instrTag, uint64_t addr, unsigned size, std::vector<uint64_t> value, unsigned elemIx, unsigned field, bool cache, bool& valid) { return this->whisperMcmVecRead(hart, time, instrTag, addr, size, value, elemIx, field, cache, valid); });
-  cvm::registry::messenger.procedure<whisperMcmVecInsertRPC>(loc_, [this](int hart, uint64_t time, uint64_t instrTag, uint64_t addr, unsigned size, std::vector<uint64_t> value, unsigned elemIx, unsigned field, bool& valid) { return this->whisperMcmVecInsert(hart, time, instrTag, addr, size, value, elemIx, field, valid); });
+  cvm::registry::messenger.procedure<whisperMcmVecReadRPC>(loc_, [this](int hart, uint64_t time, uint64_t instrTag, uint64_t addr, unsigned size, std::vector<uint64_t> value, unsigned elemIx, unsigned field, bool cache, bool& valid) { return this->whisperMcmVecRead(hart, time, instrTag, addr, size, std::move(value), elemIx, field, cache, valid); });
+  cvm::registry::messenger.procedure<whisperMcmVecInsertRPC>(loc_, [this](int hart, uint64_t time, uint64_t instrTag, uint64_t addr, unsigned size, std::vector<uint64_t> value, unsigned elemIx, unsigned field, bool& valid) { return this->whisperMcmVecInsert(hart, time, instrTag, addr, size, std::move(value), elemIx, field, valid); });
   cvm::registry::messenger.procedure<whisperMcmInsertRPC>(loc_, [this](int hart, uint64_t time, uint64_t instrTag, uint64_t addr, unsigned size, uint64_t value, unsigned elemIx, unsigned field, bool& valid) { return this->whisperMcmInsert(hart, time, instrTag, addr, size, value, elemIx, field, valid); });
-  cvm::registry::messenger.procedure<whisperMcmVecBypassRPC>(loc_, [this](int hart, uint64_t time, uint64_t instrTag, uint64_t addr, unsigned size, std::vector<uint64_t> value, unsigned elemIx, unsigned field, bool cache, bool skipMem, bool& valid) { return this->whisperMcmVecBypass(hart, time, instrTag, addr, size, value, elemIx, field, cache, skipMem, valid); });
+  cvm::registry::messenger.procedure<whisperMcmVecBypassRPC>(loc_, [this](int hart, uint64_t time, uint64_t instrTag, uint64_t addr, unsigned size, std::vector<uint64_t> value, unsigned elemIx, unsigned field, bool cache, bool skipMem, bool& valid) { return this->whisperMcmVecBypass(hart, time, instrTag, addr, size, std::move(value), elemIx, field, cache, skipMem, valid); });
   cvm::registry::messenger.procedure<whisperMcmBypassRPC>(loc_, [this](int hart, uint64_t time, uint64_t instrTag, uint64_t addr, unsigned size, uint64_t value, unsigned elemIx, unsigned field, bool cache, bool skipMem, bool& valid) { return this->whisperMcmBypass(hart, time, instrTag, addr, size, value, elemIx, field, cache, skipMem, valid); });
   cvm::registry::messenger.procedure<whisperMcmWriteRPC>(loc_, [this](int hart, uint64_t time, uint64_t addr, unsigned size, svOpenArrayHandle handle, uint64_t mask, bool error, bool& valid) { return this->whisperMcmWrite(hart, time, addr, size, handle, mask, error, valid); });
   cvm::registry::messenger.procedure<whisperMcmIFetchRPC>(loc_, [this](int hart, uint64_t time, uint64_t addr, bool& valid) { return this->whisperMcmIFetch(hart, time, addr, valid); });
@@ -201,10 +202,10 @@ void whisperClient<URV>::configure() {
 }
 
 template <typename URV>
-bool whisperClient<URV>::constructSystem(std::shared_ptr<WdRiscv::Session<URV>>& session, std::shared_ptr<WdRiscv::System<URV>>& system, WdRiscv::Args& args, uint16_t ncores, bool standalone, std::string logfile) {
+bool whisperClient<URV>::constructSystem(std::shared_ptr<WdRiscv::Session<URV>>& session, std::shared_ptr<WdRiscv::System<URV>>& system, WdRiscv::Args& args, uint16_t ncores, bool standalone, const std::string& logfile) {
   std::vector<std::string> args_str = {"whisper"};
   auto config_file = overrideWhisperJson(standalone);
-  if (config_file == "") {
+  if (config_file.empty()) {
     cvm::log(cvm::ERROR, "Unable to parse whisper json from +whisper_json_path\n");
     return false;
   }
@@ -214,56 +215,56 @@ bool whisperClient<URV>::constructSystem(std::shared_ptr<WdRiscv::Session<URV>>&
 
   // Embedded cosim must never consume simv's stdin.  UCLI2Proc owns it.
   if (!standalone && !FLAGS_whisper_redirect_stdin_in_cosim)
-    args_str.push_back("--noconinput");
+    args_str.emplace_back("--noconinput");
   args_str.insert(args_str.end(), {"--nmivec", std::to_string(getNmiPc())});
   args_str.insert(args_str.end(), {"--nmevec", std::to_string(getNmiExceptionPc())});
 
   if (!standalone && FLAGS_savepoint_en) // Cosim capture
     args_str.insert(args_str.end(), "--hintops");
-  if (!standalone && (FLAGS_whisper_loadfrom != ""))
+  if (!standalone && (!FLAGS_whisper_loadfrom.empty()))
     args_str.insert(args_str.end(), {"--loadfrom", FLAGS_whisper_loadfrom, "--elfaftersnap"});
 
-  if (FLAGS_cplfw && FLAGS_cplfw_path != "")
+  if (FLAGS_cplfw && !FLAGS_cplfw_path.empty())
     args_str.push_back(FLAGS_cplfw_path);
-  if (FLAGS_bootrom && FLAGS_bootrom_path != "")
+  if (FLAGS_bootrom && !FLAGS_bootrom_path.empty())
     args_str.push_back(FLAGS_bootrom_path);
-  if (FLAGS_debugrom && FLAGS_debugrom_path != "")
+  if (FLAGS_debugrom && !FLAGS_debugrom_path.empty())
     args_str.push_back(FLAGS_debugrom_path);
-  if (FLAGS_load != "")
+  if (!FLAGS_load.empty())
     args_str.push_back(FLAGS_load);
   if (FLAGS_traceptw)
-    args_str.push_back("--traceptw");
+    args_str.emplace_back("--traceptw");
   if (FLAGS_whisper_csv_log)
-    args_str.push_back("--csv");
-  if (FLAGS_hex != "") {
+    args_str.emplace_back("--csv");
+  if (!FLAGS_hex.empty()) {
     auto hex_files = cosim_util::split_string(FLAGS_hex, ",");
     for (const auto& hex : hex_files)
       args_str.insert(args_str.end(), {"--hex", hex});
   }
-  if (FLAGS_load_lz4 != "") {
+  if (!FLAGS_load_lz4.empty()) {
     auto lz4_files = cosim_util::split_string(FLAGS_load_lz4, ",");
     for (const auto& lz4 : lz4_files)
       args_str.insert(args_str.end(), {"--lz4", lz4});
   }
-  if (FLAGS_load_bin != "") {
+  if (!FLAGS_load_bin.empty()) {
     auto bin_files = cosim_util::split_string(FLAGS_load_bin, ",");
     for (const auto& bin : bin_files)
       args_str.insert(args_str.end(), {"--binary", bin});
   }
-  if (FLAGS_isa != "")
+  if (!FLAGS_isa.empty())
     args_str.insert(args_str.end(), {"--isa", FLAGS_isa});
 
-  if (FLAGS_whisper_stderr != "")
+  if (!FLAGS_whisper_stderr.empty())
     args_str.insert(args_str.end(), {"--stderr", FLAGS_whisper_stderr});
   else if (!standalone)
     args_str.insert(args_str.end(), {"--stderr", "/dev/null"});
 
-  if (FLAGS_whisper_stdout != "")
+  if (!FLAGS_whisper_stdout.empty())
     args_str.insert(args_str.end(), {"--stdout", FLAGS_whisper_stdout});
   else if (!standalone)
     args_str.insert(args_str.end(), {"--stdout", "/dev/null"});
 
-  if (FLAGS_whisper_stdin != "") {
+  if (!FLAGS_whisper_stdin.empty()) {
     if (standalone || FLAGS_whisper_redirect_stdin_in_cosim) {
       args_str.insert(args_str.end(), {"--stdin", FLAGS_whisper_stdin});
     } else {
@@ -273,14 +274,14 @@ bool whisperClient<URV>::constructSystem(std::shared_ptr<WdRiscv::Session<URV>>&
     args_str.insert(args_str.end(), {"--stdin", "/dev/null"});
   }
 
-  if (FLAGS_stee_secure_region != "")
+  if (!FLAGS_stee_secure_region.empty())
     args_str.insert(args_str.end(), {"--steesr", FLAGS_stee_secure_region});
 
-  if (!standalone && FLAGS_eot_mem_check && FLAGS_whisper_data_lines == "")
+  if (!standalone && FLAGS_eot_mem_check && FLAGS_whisper_data_lines.empty())
     FLAGS_whisper_data_lines = "whisper_data_lines.log";
-  if (FLAGS_whisper_data_lines != "")
+  if (!FLAGS_whisper_data_lines.empty())
     args_str.insert(args_str.end(), {"--datalines", FLAGS_whisper_data_lines});
-  if (FLAGS_whisper_instr_lines != "")
+  if (!FLAGS_whisper_instr_lines.empty())
     args_str.insert(args_str.end(), {"--instrlines", FLAGS_whisper_instr_lines});
 
   if (FLAGS_whisper_tlb_size >= 0 ||
@@ -291,11 +292,11 @@ bool whisperClient<URV>::constructSystem(std::shared_ptr<WdRiscv::Session<URV>>&
   if (FLAGS_cplfw)
     resetpc = FLAGS_resetpcfw;
   // Remove last term?
-  if (standalone || (FLAGS_whisper_loadfrom == ""))
+  if (standalone || (FLAGS_whisper_loadfrom.empty()))
     args_str.insert(args_str.end(), {"--startpc", std::to_string(resetpc)});
 
   if (standalone) {
-    if (logfile != "")
+    if (!logfile.empty())
       args_str.insert(args_str.end(), {"--logfile", logfile});
     if (FLAGS_preload)
       args_str.insert(args_str.end(), {"--initstate", "preload_0.csv"});
@@ -304,20 +305,20 @@ bool whisperClient<URV>::constructSystem(std::shared_ptr<WdRiscv::Session<URV>>&
     if (FLAGS_tohost)
       args_str.insert(args_str.end(), {"--tohost", std::to_string(FLAGS_tohost)});
     if (FLAGS_eot != "tohost_all")
-      args_str.push_back("--quitany");
+      args_str.emplace_back("--quitany");
     if (ncores > 1)
       args_str.insert(args_str.end(), {"--deterministic", std::to_string(FLAGS_whisper_deterministic)});
   } else {
     if (FLAGS_mcm) {
-      args_str.push_back("--mcm");
+      args_str.emplace_back("--mcm");
       if (!FLAGS_cache_model_en)
-        args_str.push_back("--dismcmcache");
+        args_str.emplace_back("--dismcmcache");
       if (!FLAGS_ppo)
-        args_str.push_back("--noppo");
+        args_str.emplace_back("--noppo");
       if (FLAGS_ppowarn)
-        args_str.push_back("--ppowarn");
+        args_str.emplace_back("--ppowarn");
     } else {
-      args_str.push_back("--dismcmcache");
+      args_str.emplace_back("--dismcmcache");
     }
   }
   std::string string_ = "";
@@ -474,7 +475,7 @@ bool whisperClient<URV>::whisperPeek(int hart, char resource, uint64_t addr, uin
                                      uint64_t& reply_addr, bool& valid) {
   req.hart = hart;
   req.type = WhisperMessageType::Peek;
-  req.resource = resource;
+  req.resource = static_cast<unsigned char>(resource);
   req.address = addr & ~FLAGS_pa_mask;
   req.tag[0] = 0;
 
@@ -600,7 +601,7 @@ bool whisperClient<URV>::whisperPoke(int hart, uint64_t time, char resource, uin
   req.flags = wflags.value;
   req.hart = hart;
   req.type = WhisperMessageType::Poke;
-  req.resource = resource;
+  req.resource = static_cast<unsigned char>(resource);
   req.address = addr;
   req.value = value;
   req.time = time;
@@ -625,7 +626,7 @@ bool whisperClient<URV>::whisperPokeMem(int hart, uint64_t time, char resource, 
   req.flags = wflags.value;
   req.hart = hart;
   req.type = WhisperMessageType::Poke;
-  req.resource = resource;
+  req.resource = static_cast<unsigned char>(resource);
   req.address = addr & ~FLAGS_pa_mask;
   req.value = value;
   req.time = time;
@@ -972,7 +973,7 @@ bool whisperClient<URV>::whisperMcmWrite(int hart, uint64_t time, uint64_t addr,
   req.size = size;
   req.flags = 1;
   req.flags |= (error << 1);
-  for (uint8_t i = 0; i < req.size / 8; ++i)
+  for (uint32_t i = 0; i < req.size / 8; ++i)
     req.tag[i] = (uint8_t)((mask >> (i * 8)) & 0xff);
 
   if (req.size > req.buffer.size()) {
@@ -1014,10 +1015,7 @@ bool whisperClient<URV>::whisperMcmSkipReadDataCheck(uint64_t addr, unsigned siz
   req.size = size;
   req.address = addr;
 
-  if (not whisperCommand(req, reply))
-    return false;
-
-  return true;
+  return static_cast<bool>(whisperCommand(req, reply));
 }
 // Creating a Remote Procedural Call for skip Read Data check
 
@@ -1221,10 +1219,7 @@ bool whisperClient<URV>::whisperEnterDebug(int hart) {
   req.hart = hart;
   req.type = WhisperMessageType::EnterDebug;
 
-  if (not whisperCommand(req, reply))
-    return false;
-
-  return true;
+  return static_cast<bool>(whisperCommand(req, reply));
 }
 
 template <typename URV>
@@ -1233,10 +1228,7 @@ bool whisperClient<URV>::whisperExitDebug(int hart) {
   req.hart = hart;
   req.type = WhisperMessageType::ExitDebug;
 
-  if (not whisperCommand(req, reply))
-    return false;
-
-  return true;
+  return static_cast<bool>(whisperCommand(req, reply));
 }
 
 // Send a whisper check_interrupt command. Return true on successful communication
@@ -1288,10 +1280,7 @@ bool whisperClient<URV>::whisperNmi(int hart, uint64_t time, uint64_t cause) {
   req.time = time;
   req.value = cause;
 
-  if (not whisperCommand(req, reply))
-    return false;
-
-  return true;
+  return static_cast<bool>(whisperCommand(req, reply));
 }
 
 template <typename URV>
@@ -1367,7 +1356,7 @@ whisperClient<URV>::overrideWhisperJson(bool standalone) {
 
   std::string whisper_override_json = standalone ? "whisper_standalone.json" : "whisper_cosim.json";
   std::ofstream o(whisper_override_json);
-  o << std::setw(4) << j << std::endl;
+  o << std::setw(4) << j << '\n';
   o.close();
   return whisper_override_json;
 }

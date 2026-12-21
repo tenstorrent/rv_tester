@@ -16,6 +16,7 @@
 std::string cosim_util::exec(const char* cmd) {
   std::array<char, 128> buffer;
   std::string result;
+  // NOLINTNEXTLINE(cert-env33-c): callers build the command from testbench plusargs and rely on shell pipelines.
   std::unique_ptr<FILE, decltype(&pclose)> pipe(popen(cmd, "r"), pclose);
   if (!pipe) {
     throw std::runtime_error("popen() failed!");
@@ -125,7 +126,7 @@ std::string cosim_util::hex_string_to_binary_string(const std::string& hex) {
 }
 
 bool cosim_util::has_substring(const std::vector<std::string>& vec, const std::string& substring) {
-  if (vec.size() == 0)
+  if (vec.empty())
     return false;
 
   return std::any_of(vec.begin(), vec.end(), [&](const std::string& s) {
@@ -145,7 +146,6 @@ bool cosim_util::is_csr_opcode(const uint32_t& opcode, uint32_t& csr_addr) {
 
 bool cosim_util::is_xret_opcode(const uint32_t& opcode) {
   return ((opcode == 0x30200073) || // mret
-          (opcode == 0x10200073) || // sret
-          (opcode == 0x10200073) || // vsret
+          (opcode == 0x10200073) || // sret, vsret
           (opcode == 0x70200073));  // mnret
 }

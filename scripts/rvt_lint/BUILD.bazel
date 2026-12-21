@@ -1,0 +1,31 @@
+# SPDX-FileCopyrightText: 2026 Tenstorrent USA, Inc.
+# SPDX-License-Identifier: Apache-2.0
+
+load("@rv_tester_pypi//:requirements.bzl", "requirement")
+
+exports_files(["rvt_lint.json"])
+
+py_library(
+    name = "rvt_lint_lib",
+    srcs = [
+        "rules.py",
+        "rvt_lint.py",
+    ],
+    imports = ["."],
+    deps = [requirement("pyslang")],
+)
+
+py_binary(
+    name = "rvt_lint",
+    srcs = ["rvt_lint.py"],
+    visibility = ["//visibility:public"],
+    deps = [":rvt_lint_lib"],
+)
+
+py_test(
+    name = "rvt_lint_test",
+    size = "small",
+    srcs = ["rvt_lint_test.py"],
+    data = ["rvt_lint.json"] + glob(["testdata/*"]),
+    deps = [":rvt_lint_lib"],
+)

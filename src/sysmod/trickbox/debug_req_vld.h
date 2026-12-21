@@ -23,7 +23,7 @@ public:
 
   debug_req_vld(const std::string& tag, uint64_t addr, unsigned hartCount, cvm::topology::loc_t loc);
 
-  virtual ~debug_req_vld();
+  ~debug_req_vld() override;
 
   template <typename INT>
   void serializeInt(INT x, size_t n, data_t& data) {
@@ -40,8 +40,8 @@ public:
 
   void read_dev(uint64_t addr, size_t length, data_t& data) override;
 
-  virtual void write(uint64_t addr, size_t length, const data_t& data,
-                     const strb_t& strb) override;
+  void write(uint64_t addr, size_t length, const data_t& data,
+             const strb_t& strb) override;
 
   void reset() override { req_mask_ = 0; }
 

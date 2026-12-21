@@ -48,7 +48,6 @@ void ras_helper::read_dev(uint64_t addr, size_t length, data_t& data) {
 
   for (unsigned i = 0; i < length; i++)
     cvm::log(cvm::FULL, "[ras_helper] read_dev addr {:#x} data {:#x} \n", addr, (uint32_t)data[i]);
-  return;
 }
 
 bool ras_helper::ras_helper_backdoor_read(uint64_t addr, uint64_t& data) {

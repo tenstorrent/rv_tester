@@ -52,7 +52,7 @@ public:
   debugger(const std::string& tag, uint64_t addr, unsigned hartCount, cvm::topology::loc_t loc);
 
   // Destructor.
-  virtual ~debugger();
+  ~debugger() override;
 
   void configure() override;
 
@@ -80,10 +80,10 @@ public:
   cvm::messenger::task<void> read(uint64_t addr, size_t length, data_t& data);
   void read_dev(uint64_t addr, size_t length, data_t& data) override;
   // Write to this debugger.
-  virtual void write(uint64_t addr, size_t length, const data_t& data,
-                     const strb_t& strb) override;
+  void write(uint64_t addr, size_t length, const data_t& data,
+             const strb_t& strb) override;
 
-  virtual void tick(uint64_t advance) override {
+  void tick(uint64_t advance) override {
     std::lock_guard<std::mutex> lock(mutex_);
     timer_ += advance;
     timer_advance = advance;
@@ -106,7 +106,7 @@ public:
     }
   }
 
-  virtual void is_dut_reset_req(bool dut_reset_req_f, uint64_t iclocks, uint64_t idivisor) override {
+  void is_dut_reset_req(bool dut_reset_req_f, uint64_t iclocks, uint64_t idivisor) override {
     dut_reset_req = dut_reset_req_f;
     clocks = iclocks;
     divisor = idivisor;
@@ -204,7 +204,7 @@ public:
 
   void checkDebugEvents() {
     if (FLAGS_random_dbg_entry) {
-      if ((timer_ >= timer_rand_debug) & (checkpoint_triggers_pending == 0) & (cmd_trigger_in_progress == false) & (file_parsing_in_progress == false)) {
+      if ((timer_ >= timer_rand_debug) & (checkpoint_triggers_pending == 0) & (!cmd_trigger_in_progress) & (!file_parsing_in_progress)) {
         if (snippets_driven < (unsigned)FLAGS_dbg_max_snippets) {
           cvm::log(cvm::HIGH, "[Debugger]:Rand Debug Timer passed, parsing the CSV snippet\n");
           parse_dmi_from_csv();

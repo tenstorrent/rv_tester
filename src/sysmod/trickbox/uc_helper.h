@@ -31,7 +31,7 @@ public:
   /// Range of addresses reserved is: [addr, addr + 0xbfff]
   uc_helper(const std::string& tag, uint64_t addr, unsigned hartCount, cvm::topology::loc_t loc, mem_manager& m_);
   // Destructor.
-  virtual ~uc_helper();
+  ~uc_helper() override;
 
   void configure() override;
 
@@ -68,8 +68,8 @@ public:
   // software interrupt entries, if length is not 8 for
   // timer/time-compare entries.
 
-  virtual void write(uint64_t addr, size_t length, const data_t& data,
-                     const strb_t& strb) override;
+  void write(uint64_t addr, size_t length, const data_t& data,
+             const strb_t& strb) override;
   void reset() override {
   }
 

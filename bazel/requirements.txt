@@ -1,3 +1,4 @@
 pyyaml==6.0.3
 bitstring==4.1.4
 bitarray==2.8.2
+pyslang==11.0.0

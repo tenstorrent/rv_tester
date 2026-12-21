@@ -37,7 +37,7 @@ public:
   static constexpr uint64_t SIZE = 0x1000;
 
   eam_helper(const std::string& tag, uint64_t addr, unsigned hartCount, cvm::topology::loc_t loc);
-  virtual ~eam_helper();
+  ~eam_helper() override;
 
   void configure() override;
 
@@ -60,8 +60,8 @@ public:
 
   void read_dev(uint64_t addr, size_t length, data_t& data) override;
 
-  virtual void write(uint64_t addr, size_t length, const data_t& data,
-                     const strb_t& strb) override;
+  void write(uint64_t addr, size_t length, const data_t& data,
+             const strb_t& strb) override;
 
   void reset() override {
     fail_addr_ = 0;

@@ -70,7 +70,7 @@ void eot::resolve_tohost_addr() {
 
   // 2. elf if available
   bool tohost_in_elf = false;
-  if (FLAGS_load != "" && FLAGS_hex == "") {
+  if (!FLAGS_load.empty() && FLAGS_hex.empty()) {
     std::string cmd = "nm " + FLAGS_load + " | grep -w tohost";
     std::string result = cosim_util::exec(cmd.c_str());
     std::string addr_str = result.substr(0, 16);
@@ -254,14 +254,14 @@ void eot::mem_checks_snoop() {
           if (addr >= secure_mem_region_start && addr < secure_mem_region_end) {
             addr = addr | (uint64_t(1) << 55); // set the secure bit
           }
-          if (!(addr >= mem_base && addr < (mem_base + mem_size)))
+          if (addr < mem_base || addr >= (mem_base + mem_size))
             ignore_addr = true;
           break;
         case 2:
           if (ignore_addr)
             break;
           value = std::bitset<512>(cosim_util::hex_string_to_binary_string(token));
-          mem_lines_.push_back({addr, value});
+          mem_lines_.emplace_back(addr, value);
         default:
           break;
         }
@@ -270,7 +270,7 @@ void eot::mem_checks_snoop() {
       cvm::log(cvm::ERROR, "parsing whisper token:{}\n", token);
     }
   }
-  if (mem_lines_.size() == 0) {
+  if (mem_lines_.empty()) {
     cvm::log(cvm::HIGH, "Done with Memory Checks: No Whisper lines\n");
     eot_mem_checks_done_ = true;
     eot_terminate(true);
@@ -307,7 +307,7 @@ bool eot::mem_checks() {
       ret = s + ret;
       t >>= 64;
     }
-    if (ret == "")
+    if (ret.empty())
       ret = "0";
     return "0x" + ret;
   };
@@ -348,7 +348,7 @@ eot::~eot() {
     h++;
   }
   if (FLAGS_recent_pc != recent_pc_default) {
-    if (!(recent_pc_hart_ >= 0 && instr_count_[recent_pc_hart_] - recent_pc_instr_count_ <= FLAGS_recent_pc_instr)) {
+    if (recent_pc_hart_ < 0 || instr_count_[recent_pc_hart_] - recent_pc_instr_count_ > FLAGS_recent_pc_instr) {
       cvm::log(cvm::ERROR, "did not see PC +recent_pc=0x{:#x} in +recent_pc_instr={} instructions before test ended\n", FLAGS_recent_pc, FLAGS_recent_pc_instr);
     }
   }

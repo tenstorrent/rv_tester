@@ -111,7 +111,7 @@ void rvfi::configure() {
 
 rvfi::~rvfi() {
   uint32_t ncores = cvm::topology::attr(cvm::topology::get_from_type("PLATFORM", 0), "NHARTS").second;
-  if (FLAGS_rvfi && ncores == 1 && (count_ == 1) && (FLAGS_offline_dpi == false))
+  if (FLAGS_rvfi && ncores == 1 && (count_ == 1) && (!FLAGS_offline_dpi))
     cvm::log(cvm::ERROR, "rvfi termination without processing any instructions\n");
 }
 
@@ -314,7 +314,7 @@ void rvfi::process(const rv_tester_transactions::cosim::m_trap<>& m_trap) {
       if (FLAGS_patch_mode_tag_override)
         patch_mode_first_tag_ = patch_trigger_tag(m_trap.order, m_trap.pc_addr); // trigger tag (mc_excp.Tag), not a ucode tag
     } else if (FLAGS_vec_cmode_tag_override && ((ecause_ == CUSTOM_VEC_CMODE) || (ecause_ == CUSTOM_MC2_VEC_CMODE))) {
-      if (!(vec_cmode_ && (m_trap.pc_addr == vec_cmode_pc_addr_))) {
+      if (!vec_cmode_ || (m_trap.pc_addr != vec_cmode_pc_addr_)) {
         vec_cmode_ = true;                   // RVTOOLS-3265, RVTOOLS-3479: Adjust tag for conservative mode vector instructions
         vec_cmode_first_tag_ = m_trap.order; // Capture the tag and use it for all activity related to the vector instruction
         vec_cmode_pc_addr_ = m_trap.pc_addr;
@@ -528,7 +528,7 @@ void rvfi::make_instr(const rv_tester_transactions::cosim::m_rvfi<>& m_rvfi, rv_
   // RVDE-17736: Manage fetch/evict signaling for ncio region
   // Using branch tag as a marker for when the previous fetch stops supplying instruction bytes
   // and we need a new fetch performed non-speculatively
-  if (((ncio_fetches_.size() != 0) || ncio_mem_transition_) && m_rvfi.last_uop) {
+  if (((!ncio_fetches_.empty()) || ncio_mem_transition_) && m_rvfi.last_uop) {
     if (m_rvfi.branch_tag != prev_branch_tag_) {
       process_ncio_fetches(instr);
     }
@@ -536,7 +536,7 @@ void rvfi::make_instr(const rv_tester_transactions::cosim::m_rvfi<>& m_rvfi, rv_
     ncio_mem_transition_ = false;
   }
 
-  if (FLAGS_use_sw_priv == false) {
+  if (!FLAGS_use_sw_priv) {
     // First/last uops for ucode sequences
 
     instr.first_uop = m_rvfi.first_uop;
@@ -1065,11 +1065,7 @@ bool rvfi::sc_failed(mem_t& write) {
 
   mem_t m = sc_result_.at(write.tag);
 
-  if (m.data == 0x0) {
-    return false;
-  }
-
-  return true;
+  return m.data != 0x0;
 }
 
 void rvfi::process_ncio_fetches(const rv_instr_t& instr) {

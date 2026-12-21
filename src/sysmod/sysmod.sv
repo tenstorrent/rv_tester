@@ -5,11 +5,9 @@ module sysmod
   import rv_tester_params::*;
   #(
     parameter int CLOCK_PERIOD_PS              =     500,
-    parameter int JTAG_CLOCK_PERIOD_PS         =     100,
     parameter int OVERLAY_CLOCK_PERIOD_PS      =     100,
     parameter int SW_CLOCK_UPDATE_PERIOD_PS    = 100_000,
     parameter int NUM                          =      -1,
-    parameter int JTAG_DR_WIDTH                =      70,
     // Number of tb_clk cycles the debug request is held before auto-deassert
     parameter int DEBUG_REQ_HOLD_CLKS          =       10,
     `TOPOLOGY,
@@ -39,11 +37,9 @@ module sysmod
 
   typedef longint unsigned LU;
   LU clocks = '0;
-  parameter int unsigned location = cvm_topology_gen::get_location (topology.TOP.PLATFORM.SYSMOD.ID, NUM);
+  localparam int unsigned LOCATION = cvm_topology_gen::get_location (topology.TOP.PLATFORM.SYSMOD.ID, NUM);
 
-  `CVM_REGISTRY_SET_SCOPE(location)
-
-  bit sysmod_tick_async = '1;
+  `CVM_REGISTRY_SET_SCOPE(LOCATION)
 
   /* verilator lint_off UNOPTFLAT */
   logic trace_quiesced_q = 1'b0;
@@ -51,7 +47,6 @@ module sysmod
 
   /* verilator lint_off BLKANDNBLK */
   bit dmi_write_begin = '0;
-  bit dmi_write_begin_d = '0;
   bit dmi_write_end = '0;
   bit [63:0] dm_wdata = '0;
   logic [NHARTS-1:0] debug_req_vld_d = '0;
@@ -85,7 +80,7 @@ module sysmod
       $display("[sysmod]: reset");
       clocks <= '0;
       /* verilator lint_off BLKSEQ */
-      sysmod_tick_async = cvm_plusargs::get_bool("sysmod_tick_async") != '0;
+      // rvt_lint: waive blocking_in_seq -- a sysmod_terminate() DPI call later in the same time step must not be overwritten
       terminate = '0;
       /* verilator lint_on BLKSEQ */
     end
@@ -101,21 +96,21 @@ module sysmod
   export "DPI-C" function sysmod_terminate;
 
   localparam longint unsigned TICKS = LU'(SW_CLOCK_UPDATE_PERIOD_PS)/LU'(CLOCK_PERIOD_PS);
-  assign ticks[0].valid         = ((0 == (clocks % TICKS)) || dut_reset_req) & (~dut_core_reset) & (clocks > TICKS )& (location != cvm_topology::nil);
-  assign ticks[0].data.location = location;
+  assign ticks[0].valid         = ((0 == (clocks % TICKS)) || dut_reset_req) & (~dut_core_reset) & (clocks > TICKS )& (LOCATION != cvm_topology::nil);
+  assign ticks[0].data.location = LOCATION;
   assign ticks[0].data.advance  = TICKS;
   assign ticks[0].data.clocks   = clocks;
   assign ticks[0].data.divisor  = TICKS;
   assign ticks[0].data.dut_reset_req = dut_reset_req & (clocks > 100);
 
   // localparam longint unsigned JTAG_TICKS = LU'(SW_CLOCK_UPDATE_PERIOD_PS)/LU'(JTAG_CLOCK_PERIOD_PS);
-  // assign jtag_ticks[0].valid         = (0 == (clocks % JTAG_TICKS)) & (location != cvm_topology::nil);
+  // assign jtag_ticks[0].valid         = (0 == (clocks % JTAG_TICKS)) & (LOCATION != cvm_topology::nil);
   // assign jtag_ticks[0].data.location = location;
   // assign jtag_ticks[0].data.advance  = JTAG_TICKS;
 
   localparam longint unsigned OVERLAY_TICKS = LU'(SW_CLOCK_UPDATE_PERIOD_PS)/LU'(OVERLAY_CLOCK_PERIOD_PS);
-  assign overlay_ticks[0].valid         = (0 == (clocks % OVERLAY_TICKS)) & (location != cvm_topology::nil);
-  assign overlay_ticks[0].data.location = location;
+  assign overlay_ticks[0].valid         = (0 == (clocks % OVERLAY_TICKS)) & (LOCATION != cvm_topology::nil);
+  assign overlay_ticks[0].data.location = LOCATION;
   assign overlay_ticks[0].data.advance  = OVERLAY_TICKS;
 
   rv_tester_pkg::interrupt_t interrupt_d [NHARTS-1:0] = '{default: '0}; // FIXME how to reset these?
@@ -161,7 +156,7 @@ module sysmod
 
   function void sysmod_debug_req_vld (int unsigned hartid, int unsigned val);
     debug_req_vld_d[hartid] = val[0];
-    debug_req_hold_cnt[hartid] = val[0] ? DEBUG_REQ_HOLD_CLKS : 0;
+    debug_req_hold_cnt[hartid] = val[0] ? unsigned'(DEBUG_REQ_HOLD_CLKS) : 0;
   endfunction
   export "DPI-C" function sysmod_debug_req_vld;
 
@@ -184,7 +179,7 @@ module sysmod
 
 
   always @(posedge clk) begin
-    for (int h = 0; h < NHARTS; h++) begin
+    for (int unsigned h = 0; h < NHARTS; h++) begin
       interrupt_q[h]     <= interrupt_d[h];
       // MTIP = clint DPI (legacy) OR aclint model compare (mtime >= mtimecmp).
       interrupt_q[h].mti <= interrupt_d[h].mti | aclint_mtip[h];
@@ -195,7 +190,8 @@ module sysmod
     debug_req_vld_q <= debug_req_vld_d;
 
     /* verilator lint_off BLKSEQ */
-    for (int h = 0; h < NHARTS; h++) begin
+    // rvt_lint: waive-start blocking_in_seq -- the hold counter is decremented and tested in one evaluation, and shares its variables with the blocking DPI write
+    for (int unsigned h = 0; h < NHARTS; h++) begin
       if (reset) begin
         debug_req_vld_d[h] = 1'b0;
         debug_req_hold_cnt[h] = 0;
@@ -206,7 +202,7 @@ module sysmod
         if (debug_req_hold_cnt[h] == 0) debug_req_vld_d[h] = 1'b0;
       end
     end
-
+    // rvt_lint: waive-stop blocking_in_seq
     /* verilator lint_on BLKSEQ */
     if (reset) begin
       dmi_write   <= '0;
@@ -235,7 +231,7 @@ module sysmod
   // Currently we have only NHARTS C2 triggers, new triggers shall send message on event_triggerss[NHARTS+:NHARTS] and increment rv_tester_transactions.yml
   for (genvar n = 0; n < NHARTS; n++) begin: tboxtrigc2
     assign event_triggerss[n].valid         = event_triggers[n][C2].valid;
-    assign event_triggerss[n].data.location = location;
+    assign event_triggerss[n].data.location = LOCATION;
     assign event_triggerss[n].data.data     = event_triggers[n][C2].data;
     assign event_triggerss[n].data.addr     = event_triggers[n][C2].addr;
   end

@@ -16,10 +16,6 @@ package rv_tester_params;
 
   `RV_TESTER_AXI_ENUMS
     `RV_TESTER_AXI_TYPEDEFS
-      // AXI_TOTAL = the AXI (mem) group's per-parent instance count, i.e. the
-      // size of axi_req[]. Use SHARD (group count), not TOTAL (sum across
-      // all groups, which would also include NCIO etc).
-      parameter AXI_TOTAL = mods.TOP.PLATFORM.AXI_SW[AXI_IDX].SHARD;
 
   // --------------------------------------
   // Platform RISCV Arch
@@ -85,11 +81,7 @@ package rv_tester_params;
   // RVFI
   // --------------------------------------
   parameter bit RVFI_EN = mods.TOP.PLATFORM.COSIM.RVFI.ENABLE == 1;
-  parameter bit RVFI_FP = RVFI_EN & RVFD & mods.TOP.PLATFORM.COSIM.RVFI.FP_ENABLE == 1;
-  parameter bit RVFI_RVV = RVFI_EN & RVV & mods.TOP.PLATFORM.COSIM.RVFI.VEC_ENABLE == 1;
-  parameter bit RVFI_UOP = RVFI_EN & mods.TOP.PLATFORM.COSIM.RVFI.UOP_ENABLE == 1;
   parameter bit RVFI_MEM = RVFI_EN & mods.TOP.PLATFORM.COSIM.RVFI.MEM_ENABLE == 1;
-  parameter bit RVFI_CSR = RVFI_EN & mods.TOP.PLATFORM.COSIM.RVFI.CSR_ENABLE == 1;
   parameter int TOTAL_NRETS = RVFI_EN ? mods.TOP.PLATFORM.COSIM.RVFI.TOTAL_NRETS : 1;
   parameter bit [NHARTS-1:0][31:0] NRETS = mods.TOP.PLATFORM.COSIM.RVFI.NRETS;
   parameter bit [NHARTS-1:0][31:0] NRETS_CUMSUM    = mods.TOP.PLATFORM.COSIM.RVFI.NRETS_CUMSUM;
@@ -230,7 +222,7 @@ package rv_tester_params;
     logic [63:0] addr;
     logic valid;
   } event_trigger_t;
-  typedef event_trigger_t [TRIGGER_COUNT-1:0] event_trigger_intf_t;
+  typedef event_trigger_t [int'(TRIGGER_COUNT)-1:0] event_trigger_intf_t;
   // --------------------------------------
   // PMCI - Performance Monitoring Counters
   // --------------------------------------

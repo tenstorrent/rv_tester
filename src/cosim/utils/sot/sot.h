@@ -24,7 +24,7 @@ public:
   sot(cvm::topology::loc_t loc, unsigned) {
     loc_ = loc;
     init_label();
-    if (execution_labels_.size() == 0)
+    if (execution_labels_.empty())
       return;
     for (uint32_t i = 0; i < num_harts_; i++) {
       actual_test_started_.push_back(0);
@@ -33,7 +33,7 @@ public:
   sot(cvm::topology::loc_t loc) : sot(loc, 1) {}
   ~sot() {}
   void configure() {
-    if (execution_labels_.size() == 0)
+    if (execution_labels_.empty())
       return;
     for (uint32_t i = 0; i < num_harts_; i++) {
       connect<

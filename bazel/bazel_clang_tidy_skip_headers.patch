@@ -1,0 +1,18 @@
+Analyse headers only through the sources that include them.
+
+The aspect runs every file in `hdrs` as a stand-alone translation unit unless
+the target is tagged `no-clang-tidy-headers`. Several rv_tester headers rely on
+generated per-harness includes and do not compile alone; `HeaderFilterRegex`
+in `.clang-tidy` already reports their findings from the including sources.
+
+--- a/clang_tidy/clang_tidy.bzl
++++ b/clang_tidy/clang_tidy.bzl
+@@ -212,7 +212,7 @@
+     c_flags = _safe_flags(_toolchain_flags(ctx, ACTION_NAMES.c_compile) + rule_flags) + ["-xc"]
+     cxx_flags = _safe_flags(_toolchain_flags(ctx, ACTION_NAMES.cpp_compile) + rule_flags) + ["-xc++"]
+ 
+-    include_headers = "no-clang-tidy-headers" not in ctx.rule.attr.tags
++    include_headers = False
+     srcs = _rule_sources(ctx, include_headers)
+ 
+     outputs = [

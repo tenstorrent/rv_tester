@@ -355,7 +355,7 @@ void pmu::process_core(const rv_tester_transactions::pmu_core::pmc_checker<>& pm
     }
   } else if (pmc_checker.terminate == 1) {
     for (size_t i = 0; i < num_event_csrs; i++) {
-      if (event_csr_array[i].programmed == true) {
+      if (event_csr_array[i].programmed) {
         sideband_count_terminate_ = sum_event_vector(event_csr_array[i].event_type);
         expected_count_ = sideband_count_terminate_ - event_csr_array[i].sideband_count_eventwr;
         actual_count_ = hpmcounters_array[i];

@@ -3,6 +3,7 @@
 
 //`include "axi_llc/typedef.svh"
 
+// rvt_lint: waive unused-def -- instantiated by DUT harnesses and //test/rv_tester_delay_resp_tb, not by the software testbench
 module rv_tester_delay_resp #(
                               parameter int unsigned AxiIdWidth           = 32'd8,
                               parameter type slv_resp_t                   = logic,
@@ -48,7 +49,7 @@ module rv_tester_delay_resp #(
                                  );
 
   // Local parameters
-  localparam int unsigned FIFO_IDX_WIDTH = $clog2(MaxInFlight);
+  localparam int unsigned FIFO_IDX_WIDTH = unsigned'($clog2(MaxInFlight));
 
   // // Build-time parameter validation - this will cause compilation error if invalid
   // localparam int unsigned REQUIRED_BITS = $clog2(MaxInFlight);

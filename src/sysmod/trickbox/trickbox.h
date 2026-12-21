@@ -38,7 +38,7 @@ public:
   trickbox(const std::string& tag, uint64_t addr, unsigned hartCount, cvm::topology::loc_t loc);
 
   // Destructor.
-  virtual ~trickbox();
+  ~trickbox() override;
 
   void configure() override;
 
@@ -67,27 +67,27 @@ public:
 
   // Write to this trickbox.
   void write(const transactor::write_t& w);
-  virtual void backdoor_write(uint64_t addr, size_t length, data_t& data, strb_t& strb) override;
-  virtual void tick(uint64_t advance) override {
+  void backdoor_write(uint64_t addr, size_t length, data_t& data, strb_t& strb) override;
+  void tick(uint64_t advance) override {
     for (auto& d : subdevices_) {
       d->tick(advance);
     }
   }
 
-  virtual void is_dut_reset_req(bool dut_reset_req, uint64_t clocks, uint64_t divisor) override {
+  void is_dut_reset_req(bool dut_reset_req, uint64_t clocks, uint64_t divisor) override {
     cvm::log(cvm::HIGH, "Value of dut_reset_req in trickbox is : {} at clocks {} \n", dut_reset_req, clocks);
     for (auto& d : subdevices_) {
       d->is_dut_reset_req(dut_reset_req, clocks, divisor);
     }
   }
 
-  virtual void jtag_tick(uint64_t advance) override {
+  void jtag_tick(uint64_t advance) override {
     for (auto& d : subdevices_) {
       d->jtag_tick(advance);
     }
   }
 
-  virtual void overlay_tick(uint64_t advance) override {
+  void overlay_tick(uint64_t advance) override {
     for (auto& d : subdevices_) {
       d->overlay_tick(advance);
     }

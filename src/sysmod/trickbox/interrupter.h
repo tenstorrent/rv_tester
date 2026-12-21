@@ -34,7 +34,7 @@ class interrupter : public subdevice {
 public:
   interrupter(const std::string& tag, uint64_t addr, unsigned hartCount, cvm::topology::loc_t loc);
 
-  virtual ~interrupter();
+  ~interrupter() override;
 
   void configure() override;
 
@@ -55,10 +55,10 @@ public:
 
   void read_dev(uint64_t addr, size_t length, data_t& data) override;
 
-  virtual void write(uint64_t addr, size_t length, const data_t& data,
-                     const strb_t& strb) override;
+  void write(uint64_t addr, size_t length, const data_t& data,
+             const strb_t& strb) override;
 
-  virtual void tick(uint64_t) override {}
+  void tick(uint64_t) override {}
 
   CVM_MESSENGER_procedure_call(intr_enable_read_RPC, bool(bool&));
 

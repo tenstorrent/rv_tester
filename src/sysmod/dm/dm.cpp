@@ -11,7 +11,7 @@
 
 dm::dm(const std::string& tag, uint64_t addr, size_t size, cvm::topology::loc_t loc, cvm::topology::loc_t axi_mst_loc)
     : device(tag, addr, size, loc, &dm::write, &dm::read, this), axi_mst_loc_l(axi_mst_loc) {
-  if (FLAGS_load != "") {
+  if (!FLAGS_load.empty()) {
     init_elf(FLAGS_load);
   }
 }
@@ -28,8 +28,6 @@ void dm::write(const transactor::write_t& w) {
   auto& strb = w.strb;
 
   cvm::registry::messenger.signal(axi_mst_loc_l, transactor::write_request_t{addr, length, data, strb});
-
-  return;
 }
 
 cvm::messenger::task<void> dm::read(const transactor::read_t& r, data_t& data) {
@@ -58,13 +56,11 @@ cvm::messenger::task<void> dm::read(const transactor::read_t& r, data_t& data) {
 void dm::write_axi_mst(uint64_t addr, size_t, const data_t&, const strb_t&) {
   if (not has_addr(addr))
     return;
-  return;
 }
 
 void dm::read_axi_mst(uint64_t addr, size_t, data_t&) {
   if (not has_addr(addr))
     return;
-  return;
 }
 
 bool dm::init_elf(const std::string& path) {

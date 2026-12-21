@@ -378,7 +378,6 @@ void debugger::read_dev(uint64_t addr, size_t, data_t& data) {
     cvm::log(cvm::MEDIUM, "[DEBUGGER] Debugger warm reset : {:#x}\n", warm_reset);
     data[0] = warm_reset;
   }
-  return;
 }
 void debugger::write(uint64_t addr, size_t, const data_t& data,
                      const strb_t&) {

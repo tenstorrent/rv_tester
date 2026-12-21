@@ -260,7 +260,7 @@ public:
   axi& operator=(axi&&) = delete;
   axi(const axi&) = delete;
   axi& operator=(const axi&) = delete;
-  ~axi();
+  ~axi() override;
 
   CVM_MESSENGER_procedure_call(configure_error_rpc, void());
   CVM_MESSENGER_procedure_call(enable_error_rpc, void());

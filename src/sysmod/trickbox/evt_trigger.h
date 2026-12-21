@@ -25,7 +25,7 @@ class evt_trigger : public subdevice {
 public:
   evt_trigger(const std::string& tag, uint64_t addr, unsigned hartCount, cvm::topology::loc_t loc);
   // Destructor.
-  virtual ~evt_trigger();
+  ~evt_trigger() override;
 
   // Copy n bytes from the given integer, x, to the data iterator
   // following little endian convention. If n is larger than the size
@@ -47,8 +47,8 @@ public:
 
   cvm::messenger::task<void> read(uint64_t addr, size_t length, data_t& data);
   void read_dev(uint64_t addr, size_t length, data_t& data) override;
-  virtual void write(uint64_t addr, size_t length, const data_t& data,
-                     const strb_t& strb) override;
+  void write(uint64_t addr, size_t length, const data_t& data,
+             const strb_t& strb) override;
   void reset() override {
   }
 

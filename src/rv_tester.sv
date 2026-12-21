@@ -17,9 +17,8 @@ module rv_tester
        `_RV_TESTER_PORTS(output,input)
        );
 
-  longint eot_addr;
+  longint unsigned eot_addr;
   byte    eot_status;
-  byte    eot_syscall;
 
   typedef longint unsigned LU;
 
@@ -38,16 +37,23 @@ module rv_tester
 
   logic fastest_clk;
 
-  if ($bits(CLK_PROFILE_FREQ_MHZ) % (NCLKS * 32) != 0) $error("Error: %m: CLK_PROFILE_FREQ_MHZ width %0d is not a multiple of NCLKS * 32 (%0d)", $bits(CLK_PROFILE_FREQ_MHZ), NCLKS * 32);
+  localparam int CLK_MODE_BITS = int'(NCLKS) * 32;
 
-  localparam int unsigned NUM_CLK_MODES    = $bits(CLK_PROFILE_FREQ_MHZ) / (NCLKS * 32);
+  if ($bits(CLK_PROFILE_FREQ_MHZ) % CLK_MODE_BITS != 0) begin : g_clk_profile_width_check
+    $error("Error: %m: CLK_PROFILE_FREQ_MHZ width %0d is not a multiple of NCLKS * 32 (%0d)", $bits(CLK_PROFILE_FREQ_MHZ), CLK_MODE_BITS);
+  end
+
+  localparam int unsigned NUM_CLK_MODES    = $bits(CLK_PROFILE_FREQ_MHZ) / CLK_MODE_BITS;
   localparam int unsigned NUM_CLK_PROFILES = NUM_CLK_MODES - 1;
   localparam int unsigned CLK_MODE_W       = NUM_CLK_PROFILES == 0 ? 1 : $clog2(NUM_CLK_MODES);
-  localparam bit [NUM_CLK_MODES-1:0][NCLKS-1:0][31:0] CLK_FREQ_MHZ = CLK_PROFILE_FREQ_MHZ;
+  typedef bit [NUM_CLK_MODES-1:0][NCLKS-1:0][31:0] clk_freq_table_t;
+  localparam clk_freq_table_t CLK_FREQ_MHZ = clk_freq_table_t'(CLK_PROFILE_FREQ_MHZ);
 
-  if (CLK_FREQ_MHZ == '0) $error("Error: %m: CLK_PROFILE_FREQ_MHZ is not set; pass the clock frequency table to rv_tester");
+  if (CLK_FREQ_MHZ == '0) begin : g_clk_profile_set_check
+    $error("Error: %m: CLK_PROFILE_FREQ_MHZ is not set; pass the clock frequency table to rv_tester");
+  end
 
-  function automatic int unsigned find_max_freq(bit [NUM_CLK_MODES-1:0][NCLKS-1:0][31:0] freqs);
+  function automatic int unsigned find_max_freq(clk_freq_table_t freqs);
     int unsigned max_val = 0;
     foreach (freqs[m, c]) begin
       if (freqs[m][c] > max_val) begin
@@ -57,10 +63,10 @@ module rv_tester
     return max_val;
   endfunction
 
-  localparam int max_clock_freq_overall = find_max_freq(CLK_FREQ_MHZ);
+  localparam int unsigned MAX_CLOCK_FREQ_MHZ = find_max_freq(CLK_FREQ_MHZ);
 
 `ifdef PALLADIUM_CAKE1X
-  IXCclkgen #(max_clock_freq_overall) uclk (fastest_clk);
+  IXCclkgen #(MAX_CLOCK_FREQ_MHZ) uclk (fastest_clk);
 `else
   assign fastest_clk = '0;
 `endif
@@ -79,28 +85,28 @@ module rv_tester
   bit clk_profile_changed = '0;
   bit timeouts_rescaled = '0;
 
-  if (EXTERNAL_CLOCK) begin
-    for (genvar c = 0; c < NCLKS; c++) begin
+  if (EXTERNAL_CLOCK) begin : g_external_clk
+    for (genvar c = 0; c < NCLKS; c++) begin : g_clk
       assign clk[c] = clk_ext[c];
     end
-  end else begin
+  end else begin : g_internal_clk
     for (genvar c = 0; c < NCLKS; c++) begin : g_clk
       if (NUM_CLK_PROFILES == 0) begin : g_fixed
-        rv_tester_clkgen #(.CLOCK_FREQ_MHZ(CLK_FREQ_MHZ[0][c]), .FASTEST_FREQ_MHZ(max_clock_freq_overall)) clkgen(.clk(clk[c]), .fastest_clk(fastest_clk));
+        rv_tester_clkgen #(.CLOCK_FREQ_MHZ(CLK_FREQ_MHZ[0][c]), .FASTEST_FREQ_MHZ(MAX_CLOCK_FREQ_MHZ)) clkgen(.clk(clk[c]), .fastest_clk(fastest_clk));
       end else if (GLITCH_FREE_CLK_SWITCH) begin : g_glitch_free
         logic [NUM_CLK_MODES-1:0] mode_sel   = NUM_CLK_MODES'(1);
         logic [NUM_CLK_MODES-1:0] mode_en    = NUM_CLK_MODES'(1);
         logic [NUM_CLK_MODES-1:0] mode_clk_q = '0;
         for (genvar m = 0; m < NUM_CLK_MODES; m++) begin : g_mode
-          rv_tester_clkgen #(.CLOCK_FREQ_MHZ(CLK_FREQ_MHZ[m][c]), .FASTEST_FREQ_MHZ(max_clock_freq_overall)) clkgen(.clk(mode_clk[c][m]), .fastest_clk(fastest_clk));
+          rv_tester_clkgen #(.CLOCK_FREQ_MHZ(CLK_FREQ_MHZ[m][c]), .FASTEST_FREQ_MHZ(MAX_CLOCK_FREQ_MHZ)) clkgen(.clk(mode_clk[c][m]), .fastest_clk(fastest_clk));
         end
         always @(mode_clk[c]) begin
-          for (int m = 0; m < NUM_CLK_MODES; m++) begin
+          for (int unsigned m = 0; m < NUM_CLK_MODES; m++) begin
             if (mode_clk[c][m] && !mode_clk_q[m]) begin
               mode_sel[m] <= (clock_mode == CLK_MODE_W'(m));
             end
             if (!mode_clk[c][m] && mode_clk_q[m]) begin
-              mode_en[m] <= mode_sel[m] && ((mode_en & (mode_sel | mode_clk[c]) & ~(NUM_CLK_MODES'(1) << m)) == '0);
+              mode_en[m] <= mode_sel[m] && ((mode_en & (mode_sel | mode_clk[c]) & ~(NUM_CLK_MODES'(1'b1) << m)) == '0);
             end
           end
           mode_clk_q <= mode_clk[c];
@@ -108,7 +114,7 @@ module rv_tester
         assign clk[c] = |(mode_clk[c] & mode_en);
       end else begin : g_muxed
         for (genvar m = 0; m < NUM_CLK_MODES; m++) begin : g_mode
-          rv_tester_clkgen #(.CLOCK_FREQ_MHZ(CLK_FREQ_MHZ[m][c]), .FASTEST_FREQ_MHZ(max_clock_freq_overall)) clkgen(.clk(mode_clk[c][m]), .fastest_clk(fastest_clk));
+          rv_tester_clkgen #(.CLOCK_FREQ_MHZ(CLK_FREQ_MHZ[m][c]), .FASTEST_FREQ_MHZ(MAX_CLOCK_FREQ_MHZ)) clkgen(.clk(mode_clk[c][m]), .fastest_clk(fastest_clk));
         end
         assign clk[c] = mode_clk[c][clock_mode];
       end
@@ -118,8 +124,8 @@ module rv_tester
   always_comb begin
     clock_mode_next = clock_mode;
     if (rv_tester_reset || rv_tester_reset_d1 || !dyn_clk_switch) begin
-      clock_mode_next = CLK_MODE_W'(clk_profile);
-    end else if (freq_switch_ncycles != 0 && (clocks % longint'(freq_switch_ncycles)) == 0) begin
+      clock_mode_next = CLK_MODE_W'(unsigned'(clk_profile));
+    end else if (freq_switch_ncycles != 0 && (clocks % LU'(freq_switch_ncycles)) == 0) begin
       clock_mode_next = clk_switch_next;
     end
   end
@@ -158,14 +164,9 @@ module rv_tester
   import "DPI-C" function byte unsigned rv_tester_shutdown_registry(bit all_domains);
   import "DPI-C" context function bit rv_tester_flush_callbacks();
   import "DPI-C" context function bit rv_tester_perf_calc(int init, int reset_done, int term, LU clocks);
-  import "DPI-C" context function void rv_tester_clock_monitor(LU clocks, int unsigned clock_mode);
 
   // Captures this scope and installs the TB cycle counter on the EAM.
   import "DPI-C" context function void eam_register_scope();
-
-  localparam int unsigned MaxInFlightReadReq = topology.TOP.PLATFORM.MAX_IN_FLIGHT_READ_REQ;
-  localparam int unsigned MaxBeatsPerBurst = topology.TOP.PLATFORM.MAX_BEATS_PER_BURST;
-  localparam bit RespDelayModule = 1;
 
   // Harness-bundle inputs without a consumer in this configuration; read once
   // so the port list shared with the test harness stays intact.
@@ -176,38 +177,28 @@ module rv_tester
     for (int i = 0; i < 2; i++)
       unused_harness_inputs_ok ^= (^dfetch_cl_addr[i]) ^ (^writeback_cl_addr[i]) ^
                                   (^writeback_cl_data[i]) ^ (^writeback_cl_mask[i]);
-    unused_harness_inputs_ok ^= ^writeback_cl_retained;
-    for (int i = 0; i < rv_tester_params::NHARTS; i++)
+    unused_harness_inputs_ok ^= (^writeback_cl_retained) ^ (^writeback_cl_valid) ^ (^dfetch_cl_valid);
+    for (int unsigned i = 0; i < rv_tester_params::NHARTS; i++)
       unused_harness_inputs_ok ^= (^devict_cl_addr[i]) ^ devict_cl_valid[i] ^ (^flush_cl_addr[i]) ^ flush_cl_valid[i];
 `endif
   end
 
   xbar_rule_t [NoAddrRules-1:0] addr_map;
-  bit perf = 1'b0;
   logic sys_reset_any;
   logic shifted_dut_reset_req, shifted_dut_reset_req_d1;
-  logic dut_reset_req_d1;
-  logic fml_shutdowned;
-  logic init_pulse;
-  logic warm_reset_pulse;
-  int unsigned warm_reset_clocks = 0;
-  int unsigned soc_clocks = 0;
   //LU clocks = 0;
   LU axi_clocks;
   bit perf_init_done = 1'b0;       // init done
   bit perf_reset_done = 1'b0;       // reset done
-  bit perf_retn  = 1'b0;
+  bit unused_perf_retn = 1'b0;
   int perf_count  = 0;
   int perf_period = 0;
-  int debug_enable = 0;
   bit cb_poll = '0;
-  bit cb_success = '1;
+  bit unused_cb_success = '1;
   logic call_finish;
   int num_reruns = -1;
-  int dm_build_count = 0;
 
   logic warm_reset_req_d1;
-  logic dmi_warm_reset;
   // A reset request counts from its detected edge until the DUT reset it causes, however briefly the requester drives it
   logic reset_req_pending = 1'b0;
   logic reset_req_outstanding;
@@ -217,7 +208,6 @@ module rv_tester
 
   bit [NHARTS-1:0] poke_event_out;
   bit poke_event_in;
-  bit overlay_mmr_en = 1'b0;
 
   logic terminate_1T = '0;
   logic cvm_done_drained;
@@ -233,15 +223,13 @@ module rv_tester
   int quiesce_counter = 0;
   int quiesce_timeout;
   bit print_terminate_message = '1;
-  bit dm_registery_terminate_message = '1;
   int ndmreset_ack_delay = 0;
 
-  int trace_timeout;
   int assertion_test_cycle = 0;
 
   logic streaming_dpi_shutdowned = 1'b0;
 
-  parameter int unsigned location = cvm_topology_gen::get_location (cvm_topology_gen::mods.TOP.PLATFORM.ID, 0);
+  parameter int unsigned LOCATION = cvm_topology_gen::get_location (cvm_topology_gen::mods.TOP.PLATFORM.ID, 0);
 
   import "DPI-C" context function int cvm_registry_set_scope(int unsigned location);
 
@@ -312,7 +300,7 @@ module rv_tester
     quiesce_counter <= quiesce_counter + int'(terminate);
 
 `ifdef RV_TESTER_PMCI_ENABLE
-    for (int i=0; i<NHARTS; i++) begin
+    for (int unsigned i=0; i<NHARTS; i++) begin
       instructions  <= instructions + LU'(pmci[i][INSTRUCTIONS]);
     end
 `endif
@@ -370,8 +358,8 @@ module rv_tester
   always @(posedge dut_clk[TB_CLK_IDX]) begin
     if (perf_init_done == 1'b0) begin
       if (rv_tester_reset) begin
-        perf_count <= perf_period - 32'h1;
-        perf_retn  <= rv_tester_perf_calc(1,0,0, clocks);
+        perf_count <= perf_period - 1;
+        unused_perf_retn <= rv_tester_perf_calc(1,0,0, clocks);
         perf_init_done <= 1'b1;
         perf_reset_done <= 1'b0;
       end
@@ -379,9 +367,9 @@ module rv_tester
     else begin
       if (rv_tester_reset == 1'b0) begin
         if (perf_reset_done == 1'b0) begin
-          perf_retn  <= rv_tester_perf_calc(0,1,0, clocks);
+          unused_perf_retn <= rv_tester_perf_calc(0,1,0, clocks);
           perf_reset_done <= 1'b1;
-          perf_count <= perf_period - 32'h1;
+          perf_count <= perf_period - 1;
         end
       end
       else
@@ -390,16 +378,16 @@ module rv_tester
         end
 
       if (terminate) begin
-        perf_retn  <= rv_tester_perf_calc(0,0,1, clocks);
+        unused_perf_retn <= rv_tester_perf_calc(0,0,1, clocks);
         perf_init_done <= 1'b0;
       end
       else begin
         if (((perf_count == '0) & (perf_period > '0))) begin
-          perf_count <= perf_period - 32'h1;
-          perf_retn  <= rv_tester_perf_calc(0,0,0, clocks);
+          perf_count <= perf_period - 1;
+          unused_perf_retn <= rv_tester_perf_calc(0,0,0, clocks);
         end
         else begin
-          perf_count <= perf_count - 32'h1;
+          perf_count <= perf_count - 1;
         end
       end
     end
@@ -413,7 +401,8 @@ module rv_tester
    */
   always @(posedge dut_clk[TB_CLK_IDX]) begin
 
-    automatic int _, _cvm_verbosity, _gen_clocks_verbosity, _gen_timestamp_verbosity, _clk_profile;
+    automatic int _, _clk_profile;
+    automatic int unsigned _cvm_verbosity, _gen_clocks_verbosity, _gen_timestamp_verbosity;
 
     if(rerun_now) begin
       $display("<%0d> [RVTESTER]: rerunning test %0d time(s)", clocks, num_reruns);
@@ -426,19 +415,20 @@ module rv_tester
         * The macro makes zEMI3 insert a 3-state cvm_registry_set_scope service state machine as the first machine in <inst>tester, shifting every other one down a slot.
         * That retiming makes the always block miss the one-cycle deposited rv_tester_reset pulse → reset branch never runs → registry never built → hang at cycle ~11-12 with core_no_fetch stuck high.
         */
-        _ = cvm_registry_set_scope(location);
+        _ = cvm_registry_set_scope(LOCATION);
         if (num_resets < 0)
           rv_tester_set_seed();
         rv_tester_cvm_error_handler();
   
         /* verilator lint_off BLKSEQ */
+        // rvt_lint: waive blocking_in_seq -- a rv_tester_terminate() DPI call later in the same time step must not be overwritten
         rv_tester_error_terminate.terminate = '0;
         /* verilator lint_on BLKSEQ */
   
         if (rv_tester_reset) begin
           if(num_builds < 0) begin
-            for (int m = 0; m < NUM_CLK_MODES; m++) begin
-              for (int c = 0; c < NCLKS; c++) begin
+            for (int unsigned m = 0; m < NUM_CLK_MODES; m++) begin
+              for (int unsigned c = 0; c < NCLKS; c++) begin
                 rv_tester_set_clock_freq(m, c, CLK_FREQ_MHZ[m][c]);
               end
             end
@@ -459,18 +449,15 @@ module rv_tester
         _cvm_verbosity              = cvm_logger::get_verbosity_from_plusargs("cvm_verbosity");
         _gen_clocks_verbosity       = cvm_logger::get_verbosity_from_plusargs("gen_clocks_verbosity");
         _gen_timestamp_verbosity    = cvm_logger::get_verbosity_from_plusargs("gen_timestamp_verbosity");
-        perf_period                 = cvm_plusargs::get_int("perf_period");
         _clk_profile                = cvm_plusargs::get_int("clk_profile");
         /* verilator lint_on BLKSEQ */
   
         eot_addr                        <= cvm_plusargs::get_ulongint("tohost");
         eot_status                      <= 8'd1;
-        eot_syscall                     <= '0;
-        perf                            <= cvm_plusargs::get_bool("perf") != '0;
+        perf_period                     <= cvm_plusargs::get_int("perf_period");
         cb_poll                         <= cvm_plusargs::get_bool("cb_async") == '0;
         quiesce_timeout                 <= cvm_plusargs::get_int("quiesce_timeout");
         ndmreset_ack_delay              <= cvm_plusargs::get_int("ndmreset_ack_delay");
-        trace_timeout                   <= cvm_plusargs::get_int("trace_timeout");
         freq_switch_ncycles             <= cvm_plusargs::get_int("freq_switch_ncycles");
         clk_profile                     <= checked_clk_profile(_clk_profile);
         dyn_clk_switch                  <= cvm_plusargs::get_bool("dyn_clk_switch") != '0;
@@ -479,7 +466,6 @@ module rv_tester
         gen_clocks                      <= _cvm_verbosity >= _gen_clocks_verbosity;
         gen_timestamp                   <= _cvm_verbosity >= _gen_timestamp_verbosity;
         assertion_test_cycle            <= cvm_plusargs::get_int("assertion_test_cycle");
-        overlay_mmr_en                  <= cvm_plusargs::get_bool("overlay_mmr_en") != '0;
   
         cvm_verbosity        <= _cvm_verbosity;
         curr_cvm_verbosity   <= _cvm_verbosity;
@@ -498,7 +484,7 @@ module rv_tester
       end
     end
     if (clk_profile_changed) begin
-      rv_tester_scale_timeouts(32'(clock_mode), 32'(clk_profile), TB_CLK_IDX, CORE_CLK_IDX);
+      rv_tester_scale_timeouts(32'(clock_mode), unsigned'(clk_profile), TB_CLK_IDX, CORE_CLK_IDX);
       quiesce_timeout <= cvm_plusargs::get_int("quiesce_timeout");
     end
     timeouts_rescaled <= clk_profile_changed;
@@ -532,14 +518,8 @@ module rv_tester
 
     automatic logic shutdowned = '0;
     automatic logic final_terminate = '0;
-`ifndef SVA_S_EVENTUALLY_UNSUPPORTED
-    fml_shutdowned = 1'b0;
-`endif
     if (rv_tester_reset) begin
       print_terminate_message <= '1;
-    end
-    if(cold_reset) begin //
-      dm_registery_terminate_message <= '1;
     end
     if (terminate_now && !terminated) begin
 
@@ -561,9 +541,6 @@ module rv_tester
       // Components that persist across warm resets are torn down only when no rerun is pending
       final_terminate = num_reruns == '0 && !reset_req_outstanding && !shifted_dut_reset_req;
       shutdowned = rv_tester_shutdown_registry(unconditional_terminate || final_terminate) != '0;
-`ifndef SVA_S_EVENTUALLY_UNSUPPORTED
-      fml_shutdowned = shutdowned;
-`endif
       if (!shutdowned) begin
         if (print_terminate_message) begin
           $display("<%0d> [RVTESTER]: Could not shutdown, trying again until timeout", clocks);
@@ -594,8 +571,8 @@ module rv_tester
   // sys_reset per clock domain
   logic sys_reset_pending [NCLKS-1:0];
   logic terminate_sync    [NCLKS-1:0];
-  for (genvar c = 0; c < NCLKS; c++) begin
-    if (c != TB_CLK_IDX) begin
+  for (genvar c = 0; c < NCLKS; c++) begin : g_sys_reset
+    if (c != TB_CLK_IDX) begin : g_sync
       rv_tester_cdc_pulse cdc_pulse (
                                      .clk_a (dut_clk[TB_CLK_IDX]),
                                      .clk_b (dut_clk[c]),
@@ -610,13 +587,13 @@ module rv_tester
                                        .q   (terminate_sync[c])
                                        );
 
-    end else begin
+    end else begin : g_tb_clk
       always_ff @(posedge dut_clk[TB_CLK_IDX]) begin
         sys_reset[c] <= rv_tester_reset;
       end
-  assign sys_reset_pending[c] = sys_reset[c];
-  assign terminate_sync   [c] = terminate;
-end
+      assign sys_reset_pending[c] = sys_reset[c];
+      assign terminate_sync   [c] = terminate;
+    end
   end
 
   // Clock counts
@@ -630,14 +607,9 @@ end
 
   always_comb begin
     sys_reset_any = '0;
-    for (int c = 0; c < NCLKS; c++) begin
+    for (int unsigned c = 0; c < NCLKS; c++) begin
       sys_reset_any |= sys_reset_pending[c];
     end
-  end
-
-  // soc clock counter
-  always @(posedge dut_clk[SOC_CLK_IDX]) begin
-    soc_clocks <= soc_clocks + 1;
   end
 
   // Reset is held at the end of a run so the DPIs quiesce. The harness owns the
@@ -654,11 +626,12 @@ end
   assign reset[WARM_RESET_IDX] = warm_reset;
 
   always@(posedge dut_clk[TB_CLK_IDX]) begin
-    if (reset_pullup)
+    if (reset_pullup) begin
       if (!reset_req_outstanding && !(dut_reset_req || shifted_dut_reset_req))
         cold_reset_pullup <= '1;
       else
         warm_reset_pullup_ <= '1;
+    end
     if (warm_reset_now)
       reset_req_pending <= '1;
     if (cold_reset) begin
@@ -672,20 +645,9 @@ end
     end
   end
 
-  // posedge on dut_reset_req should trigger a warm reset
-  always @(posedge dut_clk[AXI_CLK_IDX]) begin
-    dut_reset_req_d1 <= dut_reset_req;
-  end
-
   // Requesters run on any DUT clock; TB_CLK is the fastest clock, so a request held for one cycle of any DUT clock is seen
   always @(posedge dut_clk[TB_CLK_IDX]) begin
     shifted_dut_reset_req_d1 <= shifted_dut_reset_req;
-    if (warm_reset_now) begin
-      /* verilator lint_off BLKSEQ */
-      warm_reset_clocks = soc_clocks;
-      /* verilator lint_on BLKSEQ */
-    end
-
     warm_reset_req_d1 <= warm_reset_req;
     warm_reset_now <= (warm_reset_req & ~warm_reset_req_d1) || (shifted_dut_reset_req & ~shifted_dut_reset_req_d1);
   end
@@ -713,7 +675,7 @@ end
         ndmreset_ack_clocks_latched <= 1'b1;
       end
       /* verilator lint_off WIDTHEXPAND */
-      else if (ndmreset_ack_clocks_latched && (clocks >= (ndmreset_ack_clocks + ndmreset_ack_delay))) begin
+      else if (ndmreset_ack_clocks_latched && (clocks >= (ndmreset_ack_clocks + LU'(ndmreset_ack_delay)))) begin
         /* verilator lint_on WIDTHEXPAND */
         ndmreset_ack <= 1'b1;
       end
@@ -731,9 +693,7 @@ end
     always@(negedge dut_clk[TB_CLK_IDX]) begin
 `endif
       if (cb_poll) begin
-        /* verilator lint_off BLKSEQ */
-        cb_success = rv_tester_flush_callbacks();
-        /* verilator lint_on BLKSEQ */
+        unused_cb_success <= rv_tester_flush_callbacks();
       end
     end
 
@@ -743,16 +703,14 @@ end
   endfunction
   export "DPI-C" function rv_tester_terminate;
 
-  `RV_TESTER_TRANSACTIONS_DOMAIN(1, dut_clk[CORE_CLK_IDX]);
-  `RV_TESTER_TRANSACTIONS_DOMAIN(2, dut_clk[AXI_CLK_IDX]);
-  `RV_TESTER_TRANSACTIONS_DOMAIN(3, dut_clk[SOC_CLK_IDX]);
+  `RV_TESTER_TRANSACTIONS_DOMAIN(1, dut_clk[CORE_CLK_IDX])
+  `RV_TESTER_TRANSACTIONS_DOMAIN(2, dut_clk[AXI_CLK_IDX])
+  `RV_TESTER_TRANSACTIONS_DOMAIN(3, dut_clk[SOC_CLK_IDX])
 
   localparam int AXI_CLOCK_PERIOD = CLK_FREQ_MHZ[0][AXI_CLK_IDX] == 0 ? 0 : 1000000 / CLK_FREQ_MHZ[0][AXI_CLK_IDX];
-  localparam int JTAG_CLOCK_PERIOD = 10*100;
   localparam int OVERLAY_CLOCK_PERIOD = 2*AXI_CLOCK_PERIOD;
   sysmod #(
            .CLOCK_PERIOD_PS(AXI_CLOCK_PERIOD),
-           .JTAG_CLOCK_PERIOD_PS(JTAG_CLOCK_PERIOD),
            .OVERLAY_CLOCK_PERIOD_PS( OVERLAY_CLOCK_PERIOD),
            .SW_CLOCK_UPDATE_PERIOD_PS(SW_CLOCK_PERIOD_PS),
            .NUM(0),
@@ -773,6 +731,7 @@ end
                      .aclint_ref_pulse(aclint_ref_pulse),
                      .aclint_time_sync(aclint_time_sync),
                      .terminate(sysmod_terminate),
+                     .trace_quiesced(),
                      `RV_TESTER_TRANSACTIONS_SYSMOD_SOURCE_PORTS(2, 0, 0)
                      );
 
@@ -817,9 +776,9 @@ end
                      .reset(sys_reset[TB_CLK_IDX] | reset_window),
                      .dut_core_reset(dut_reset[CORE_CLK_IDX]),
                      .dut_reset(dut_reset[TB_CLK_IDX]),
-                     .clocks,
-                     .rvt_reload_d2,
-                     .timeouts_rescaled,
+                     .clocks(clocks),
+                     .rvt_reload_d2(rvt_reload_d2),
+                     .timeouts_rescaled(timeouts_rescaled),
                      .rvfi(rvfi[NRETS_CUMSUM[c] +: NRETS[c]]),
                      .csri(csri[c]),
                      .mcmi_read(mcmi_read[NREADS_CUMSUM[c] +: NREADS[c]]),
@@ -861,7 +820,7 @@ end
                      .dfetch_cl_valid(c == 0 ? dfetch_cl_valid : 2'b00),
                      .dfetch_cl_addr(dfetch_cl_addr),
  `else
-                     .devict_cl_valid(),
+                     .devict_cl_valid('0),
                      .devict_cl_addr(devict_addr),
                      .flush_cl_valid('0),
                      .flush_cl_addr('0),
@@ -907,6 +866,7 @@ end
                  .NUM(c),
                  `TOPOLOGY_CFG,
                  `RV_TESTER_TRANSACTIONS_INTERRUPTS_SOURCE_PARAMS(0)
+                 // rvt_lint: waive shadow-hierarchy -- block and instance names are both part of the published hierarchy
                  ) interrupts (
                                .clk(dut_clk[AXI_CLK_IDX]),
                                .sys_reset(sys_reset[AXI_CLK_IDX]),
@@ -923,6 +883,7 @@ end
                .NUM(c),
                `TOPOLOGY_CFG,
                `RV_TESTER_TRANSACTIONS_TRIGGERS_SOURCE_PARAMS(0)
+               // rvt_lint: waive shadow-hierarchy -- block and instance names are both part of the published hierarchy
                ) triggers (
                            .tb_clk(dut_clk[TB_CLK_IDX]),
                            .clk(dut_clk[AXI_CLK_IDX]),
@@ -934,7 +895,7 @@ end
 
   always_comb begin
     cosim_terminate_any = '0;
-    for (int i=0; i<NHARTS; i++) begin
+    for (int unsigned i=0; i<NHARTS; i++) begin
       cosim_terminate_any |= cosim_terminate[i].terminate;
     end
   end
@@ -954,7 +915,7 @@ end
                      .clk(dut_clk[CORE_CLK_IDX]),
                      .sys_reset(sys_reset[CORE_CLK_IDX]),
                      .reset(dut_reset[CORE_CLK_IDX]),
-                     .clocks,
+                     .clocks(clocks),
                      .pmci(pmci[p]),
                      .hpmi(hpmi[p]),
                      .sc_pmci(sc_pmci),
@@ -974,12 +935,13 @@ end
                      .clk(dut_clk[CORE_CLK_IDX]),
                      .sys_reset(sys_reset[CORE_CLK_IDX]),
                      .reset(dut_reset[CORE_CLK_IDX]),
-                     .clocks,
+                     .clocks(clocks),
                      .pmci(pmci[p]),
                      .hpmi(hpmi[p]),
-                     .sc_pmci(),
+                     .sc_pmci('0),
                      .rvfi(rvfi[NRETS_CUMSUM[p] +: NRETS[p]]),
                      .terminate(terminate_sync[CORE_CLK_IDX]),
+                     .pmcounters_scs(),
                      `RV_TESTER_TRANSACTIONS_PMU_CORE_SOURCE_PORTS(1, p, 0)
                      );
       end
@@ -988,11 +950,11 @@ end
 `endif
 
   assign tx_dom_1.logger_cycle_0s[0][0].valid = gen_clocks;
-  assign tx_dom_1.logger_cycle_0s[0][0].data.location = location;
+  assign tx_dom_1.logger_cycle_0s[0][0].data.location = LOCATION;
   assign tx_dom_1.logger_cycle_0s[0][0].data.clock = clocks;
 
   assign tx_dom_1.logger_timestamp_0s[0][0].valid = gen_timestamp && (current_time != 0);
-  assign tx_dom_1.logger_timestamp_0s[0][0].data.location = location;
+  assign tx_dom_1.logger_timestamp_0s[0][0].data.location = LOCATION;
   assign tx_dom_1.logger_timestamp_0s[0][0].data.timeval = current_time;
 
   // Generated AXI interface instantiations from topology
@@ -1000,12 +962,13 @@ end
 
     localparam int unsigned XbarAddrWidth = topology.TOP.PLATFORM.AXI_SW[AXI_IDX].ADDR_WIDTH;
   function automatic void rv_tester_set_address_map(int unsigned i, longint unsigned start_addr, longint unsigned end_addr, int unsigned device);
+    // rvt_lint: waive-start useless-cast -- the casts narrow the address when the AXI address is under 64 bits
     addr_map[i] = '{
                     idx       : device                       ,
                     start_addr: XbarAddrWidth'(start_addr)   ,
                     end_addr  : XbarAddrWidth'(end_addr  )
                     };
-
+    // rvt_lint: waive-stop useless-cast
   endfunction
   export "DPI-C" function rv_tester_set_address_map;
 
@@ -1017,7 +980,7 @@ end
   export "DPI-C" function rv_tester_get_clocks;
 
   always @(posedge dut_clk[TB_CLK_IDX]) begin
-    assertion_test_cycle_check: assert(assertion_test_cycle == '0 || clocks != 64'(assertion_test_cycle)) else $error("assertion test");
+    assertion_test_cycle_check: assert(assertion_test_cycle == '0 || clocks != LU'(assertion_test_cycle)) else $error("assertion test");
   end
 
   always @(posedge dut_clk[TB_CLK_IDX]) begin

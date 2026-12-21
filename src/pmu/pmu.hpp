@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tenstorrent USA, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
+#include <atomic>
 #include <map>
 #include "cvm/logger.hpp"
 #include "cvm/topology.hpp"

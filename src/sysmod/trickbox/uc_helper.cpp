@@ -75,7 +75,6 @@ void uc_helper::read_dev(uint64_t addr, size_t length, data_t& data) {
 
   for (unsigned i = 0; i < length; i++)
     cvm::log(cvm::HIGH, "[UC_HELPER] read_dev for loop Read data  {:#x} \n", (uint32_t)data[i]);
-  return;
 }
 
 uc_helper::~uc_helper() {
