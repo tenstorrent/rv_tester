@@ -100,7 +100,7 @@ protected:
   cvm::messenger::task<uint64_t> backdoor_write(backdoor_write_t);
 
 private:
-  bool bin_load(const std::string load, bool lz4_compressed);
+  bool bin_load(const std::string& load, bool lz4_compressed);
 
   std::shared_ptr<TT_APLIC::Aplic> create_aplic() const;
 
@@ -151,7 +151,7 @@ private:
   void process(const rv_tester_transactions::sysmod::tick<>& tick);
   void store_inval_load(const inval_load_s& payload);
   void store_inval_crsp(const inval_crsp_s& payld, bool);
-  void set_secure_region(std::string region);
+  void set_secure_region(const std::string& region);
   void configure_uninit_read_callbacks();
   std::string get_set_csr_perf();
 };

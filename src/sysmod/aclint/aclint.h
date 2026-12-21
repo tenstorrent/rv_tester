@@ -41,7 +41,7 @@ public:
          cvm::topology::loc_t axiMstLoc = {}, uint64_t ctimeAddr = 0);
 
   // Destructor.
-  virtual ~aclint();
+  ~aclint() override;
 
   // Copy n bytes from the given integer, x, to the data iterator
   // following little endian convention. If n is larger than the size

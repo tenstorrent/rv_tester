@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <utility>
+
 #include "aplic/Aplic.hpp"
 #include "src/sysmod/device.h"
 
@@ -10,9 +12,9 @@ class aplic_device : public device {
 public:
   aplic_device(std::string tag, uint64_t addr, size_t size,
                cvm::topology::loc_t loc, std::shared_ptr<TT_APLIC::Aplic> aplic)
-      : device(tag, addr, size, loc, &aplic_device::write, &aplic_device::read,
+      : device(std::move(tag), addr, size, loc, &aplic_device::write, &aplic_device::read,
                this),
-        aplic_(aplic) {}
+        aplic_(std::move(aplic)) {}
 
   void read(const transactor::read_t& r, data_t& data);
   void write(const transactor::write_t& w);

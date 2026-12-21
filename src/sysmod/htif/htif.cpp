@@ -67,7 +67,7 @@ int htif::pty::read() {
   pollfd.fd = master;
   pollfd.events = POLLIN;
   int code = poll(&pollfd, 1, 0);
-  if (!(code == 1 && (pollfd.revents & POLLIN) != 0))
+  if (code != 1 || (pollfd.revents & POLLIN) == 0)
     return 0;
 
   char c;
@@ -169,7 +169,6 @@ void htif::read(const transactor::read_t& r, data_t& data) {
     dword = from_;
   }
   serializeInt(dword, length, data);
-  return;
 }
 
 void htif::write(const transactor::write_t& w) {

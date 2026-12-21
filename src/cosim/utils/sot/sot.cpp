@@ -15,7 +15,7 @@
 REGISTRY_register(sot, TOP.PLATFORM, cvm::registry::all);
 
 void sot::init_label() {
-  if (FLAGS_test_start_label == "")
+  if (FLAGS_test_start_label.empty())
     return;
   std::vector<std::string> labels = cosim_util::split_string(FLAGS_test_start_label, ",");
   bool found = false;
@@ -41,7 +41,7 @@ void sot::init_label() {
 }
 
 void sot::process(const rv_tester_transactions::cosim::m_rvfi<>& m_rvfi) {
-  if (already_started_ || (execution_labels_.size() == 0))
+  if (already_started_ || (execution_labels_.empty()))
     return;
 
   if (std::find(execution_labels_.begin(), execution_labels_.end(), m_rvfi.pc_rdata) != execution_labels_.end()) {

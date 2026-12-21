@@ -4,6 +4,7 @@
 #pragma once
 
 #include <concepts>
+#include <utility>
 #include "src/sysmod/device.h"
 #include "IoDevice.hpp"
 
@@ -27,7 +28,7 @@ template <std::derived_from<WdRiscv::IoDevice> T>
 class io_device : private io_device_base<T>, public device {
 public:
   template <typename... Us>
-  io_device(std::string tag, cvm::topology::loc_t loc, Us&&... args) : io_device_base<T>(std::forward<Us>(args)...), device(tag, this->whisper_device_.address(),
+  io_device(std::string tag, cvm::topology::loc_t loc, Us&&... args) : io_device_base<T>(std::forward<Us>(args)...), device(std::move(tag), this->whisper_device_.address(),
                                                                                                                             this->whisper_device_.size(), loc, &io_device<T>::write, &io_device<T>::read, this) {}
 
   void read(const transactor::read_t& r, data_t& data) {

@@ -96,8 +96,6 @@ void dma::read_dev(uint64_t addr, size_t length, data_t& data) {
       cvm::log(cvm::ERROR, "[dma] Status not found for DMA status buffer read request.  DMA trickbox address {:#x} \n", addr);
     }
   }
-
-  return;
 }
 
 void dma::overlay_write(uint64_t addr, uint8_t map_key) {
@@ -355,7 +353,7 @@ void dma::write(uint64_t addr, size_t, const data_t& data, const strb_t&) {
       cvm::log(cvm::ERROR, "[dma] Address {:#x} is not aligned to 8 bytes for writing into DMA trickbox address buffers  \n", addr);
       return;
     }
-    if ((dma_txn_map_.find(dma_map_key_) == dma_txn_map_.end()) || (dma_txn_map_[dma_map_key_].in_flight == false)) {
+    if ((dma_txn_map_.find(dma_map_key_) == dma_txn_map_.end()) || (!dma_txn_map_[dma_map_key_].in_flight)) {
       dma_txn_map_[dma_map_key_].addr = t_data;
       // Configured Address
       cvm::log(cvm::HIGH, "[dma] address {:#x} written to DMA trickbox address buffer : {} \n", t_data, dma_map_key_);
@@ -372,7 +370,7 @@ void dma::write(uint64_t addr, size_t, const data_t& data, const strb_t&) {
     //   cvm::log(cvm::ERROR, "[dma] Address {:#x} is not aligned to 64 bytes for writing into DMA trickbox data buffers \n",addr);
     //   return;
     // }
-    if ((dma_txn_map_.find(dma_map_key_) == dma_txn_map_.end()) || (dma_txn_map_[dma_map_key_].in_flight == false)) {
+    if ((dma_txn_map_.find(dma_map_key_) == dma_txn_map_.end()) || (!dma_txn_map_[dma_map_key_].in_flight)) {
       uint8_t byte_index = (addr - (dma_base_addr_ + dma_data_offset_)) / 8;
       dma_txn_map_[dma_map_key_].data[byte_index] = t_data;
       cvm::log(cvm::HIGH, "[dma] write data {:#x} to DMA trickbox data buffer : {} \n", t_data, dma_map_key_);
@@ -385,7 +383,7 @@ void dma::write(uint64_t addr, size_t, const data_t& data, const strb_t&) {
   // DMA Size Buffer Handling
   else if ((addr >= (dma_base_addr_ + dma_size_offset_)) && (addr < (dma_base_addr_ + dma_cmd_offset_))) {
     dma_map_key_ = (addr - (dma_base_addr_ + dma_size_offset_));
-    if ((dma_txn_map_.find(dma_map_key_) == dma_txn_map_.end()) || (dma_txn_map_[dma_map_key_].in_flight == false)) {
+    if ((dma_txn_map_.find(dma_map_key_) == dma_txn_map_.end()) || (!dma_txn_map_[dma_map_key_].in_flight)) {
       dma_txn_map_[dma_map_key_].size = t_data;
       cvm::log(cvm::HIGH, "[dma] size {:#x} written to DMA trickbox size buffer : {} \n", t_data, dma_map_key_);
       cvm::log(cvm::HIGH, "[dma] dma_map_key_ : {} \n", dma_map_key_);
@@ -397,7 +395,7 @@ void dma::write(uint64_t addr, size_t, const data_t& data, const strb_t&) {
   // DMA Command Buffer Handling
   else if (addr >= (dma_base_addr_ + dma_cmd_offset_) && (addr < (dma_base_addr_ + dma_virt_offset_))) {
     dma_map_key_ = (addr - (dma_base_addr_ + dma_cmd_offset_));
-    if ((dma_txn_map_.find(dma_map_key_) == dma_txn_map_.end()) || (dma_txn_map_[dma_map_key_].in_flight == false)) {
+    if ((dma_txn_map_.find(dma_map_key_) == dma_txn_map_.end()) || (!dma_txn_map_[dma_map_key_].in_flight)) {
       cvm::log(cvm::HIGH, "[dma] command {:#x} written to DMA trickbox command buffer : {} \n", t_data, dma_map_key_);
       if (t_data == 1) {
         dma_txn_map_[dma_map_key_].cmd = 1;
@@ -414,7 +412,7 @@ void dma::write(uint64_t addr, size_t, const data_t& data, const strb_t&) {
   // DMA Virt Buffer Handling
   else if (addr >= (dma_base_addr_ + dma_virt_offset_) && (addr < (dma_base_addr_ + dma_status_offset_))) {
     dma_map_key_ = (addr - (dma_base_addr_ + dma_virt_offset_));
-    if ((dma_txn_map_.find(dma_map_key_) == dma_txn_map_.end()) || (dma_txn_map_[dma_map_key_].in_flight == false)) {
+    if ((dma_txn_map_.find(dma_map_key_) == dma_txn_map_.end()) || (!dma_txn_map_[dma_map_key_].in_flight)) {
       dma_txn_map_[dma_map_key_].virt = (t_data == 1);
       cvm::log(cvm::HIGH, "[dma] virt bit {:#x} written to DMA trickbox virt buffer : {} \n", t_data, dma_map_key_);
       cvm::log(cvm::HIGH, "[dma] dma_map_key_ : {} \n", dma_map_key_);
@@ -431,7 +429,7 @@ void dma::write(uint64_t addr, size_t, const data_t& data, const strb_t&) {
       return;
     } else {
       dma_map_key_ = (addr - (dma_base_addr_ + dma_status_offset_));
-      if ((dma_txn_map_.find(dma_map_key_) == dma_txn_map_.end()) || (dma_txn_map_[dma_map_key_].in_flight == false)) {
+      if ((dma_txn_map_.find(dma_map_key_) == dma_txn_map_.end()) || (!dma_txn_map_[dma_map_key_].in_flight)) {
         dma_txn_map_[dma_map_key_].status = t_data;
         cvm::log(cvm::HIGH, "[dma] status {:#x} written to DMA trickbox status buffer : {} \n", t_data, dma_map_key_);
       } else {

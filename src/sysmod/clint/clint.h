@@ -24,7 +24,7 @@ public:
         cvm::topology::loc_t loc);
 
   // Destructor.
-  virtual ~clint();
+  ~clint() override;
 
   // Copy n bytes from the given integer, x, to the data iterator
   // following little endian convention. If n is larger than the size
@@ -59,7 +59,7 @@ public:
   // timer/time-compare entries.
   void write(const transactor::write_t& w);
 
-  virtual void tick(uint64_t advance) override;
+  void tick(uint64_t advance) override;
 
   struct timer_t {
     unsigned hart;

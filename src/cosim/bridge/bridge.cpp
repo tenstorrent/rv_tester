@@ -135,7 +135,7 @@ bridge::bridge(int num_harts, int xlen, int vlen, cvm::topology::loc_t loc, unsi
     if (FLAGS_cosim_resynch) {
       error("COSIM periodic-state-check mode enabled with cosim_resynch=1\n");
     }
-    if (FLAGS_cosim_resynch_instr != "") {
+    if (!FLAGS_cosim_resynch_instr.empty()) {
       error("COSIM periodic-state-check mode enabled with cosim_resynch_instr being used\n");
     }
     //if (FLAGS_mcm == 1) {
@@ -458,7 +458,7 @@ void bridge::process_steps(hart_id_t hart, uint32_t n_retire, uint64_t cycle, ui
   };
 
   end_time_ = std::chrono::high_resolution_clock::now();
-  if (first_call_ == false) {
+  if (!first_call_) {
   }
   if (first_call_) {
     start_of_test_ = end_time_;
@@ -836,9 +836,9 @@ void bridge::compare_dut_whisper_state(hart_id_t hart, const whisper_state_t& w,
       mismatch_res_ = resource;
       mismatch_dut_ = dut;
       mismatch_iss_ = iss;
-      if (dut == "")
+      if (dut.empty())
         dut = "none";
-      if (iss == "")
+      if (iss.empty())
         iss = "none";
       error("Hart {}: Core Arch Checker Mismatch - {} - {} DUT: {} ISS: {}\n", hart, resource, instr, dut, iss);
       return;
@@ -890,7 +890,7 @@ void bridge::process_dut_instr_group_retire(hart_id_t hart, rv_instr_group_t& d)
   // Step csr cac
   csr_cac_.Step(hart, cvm::logger::check_verbosity(cac_status_verbosity));
   std::string status = csr_cac_.GetStatusStr(hart);
-  if (status != "")
+  if (!status.empty())
     bridge_log(cac_status_verbosity, "CSR {}", status);
 
   // A CSR resynch excuses only the group compared right after it.
@@ -917,9 +917,9 @@ void bridge::process_dut_instr_group_retire(hart_id_t hart, rv_instr_group_t& d)
       print(cvm::NONE, "{}", csr_cac_.GetStatusStr(hart));
       if (FLAGS_whisper_client_check) {
         mismatch_res_ = csr, mismatch_dut_ = dut, mismatch_iss_ = iss;
-        if (dut == "")
+        if (dut.empty())
           dut = "none";
-        if (iss == "")
+        if (iss.empty())
           iss = "none";
         error("Hart {}: CSR Write Mismatch - {} DUT: {} ISS: {}\n", hart, csr, dut, iss);
       }
@@ -952,12 +952,9 @@ void bridge::update_dut_state(hart_id_t hart, rv_instr_t& d) {
     // 1: custom vlzero excp 39 occurence - RTL issues a NOP
     // 2: whole register loads and stores during VL=0 for immediate next vlzero exception instruction, RTL again send a NOP
     bool vec_reg_whole_reg = false;
+    // NOLINTNEXTLINE(misc-redundant-expression): the lumop comparison is unreachable under its mask; existing checker behaviour is preserved.
     vec_reg_whole_reg = ((d.opcode & 0x1f00000) == 0x8) && ((d.opcode & 0xc000000) == 0) && (((d.opcode & 0x3f) == 0x7) || ((d.opcode & 0x3f) == 0x27));
-    if (custom_vlzero_excp_ && is_vector(d.disasm) && !vec_reg_whole_reg) { // check vec reg which is not whole reg
-      skip_update_insn = true;
-    } else {
-      skip_update_insn = false;
-    }
+    skip_update_insn = custom_vlzero_excp_ && is_vector(d.disasm) && !vec_reg_whole_reg;
     custom_vlzero_excp_ = false;
     // Only skip the vector-to-nop override; a genuine nop is recorded on both sides.
     if (d.excp && d.ecause == CUSTOM_VLZERO_EXCP && d.uop == opcode_nop) {
@@ -1049,7 +1046,7 @@ void bridge::check_debug_mode_entry_via_ebreak(const rv_instr_t& instr) {
 // Pre-step debug entry: handle CUSTOM_DBG_ENTRY (exception 33) before Whisper steps.
 // Sets debug_mode_ via enter_debug_mode() and pokes DPC/DCSR when +debugrom.
 void bridge::pre_step_debug_entry(hart_id_t hart, const rv_instr_t& d) {
-  if (!FLAGS_debugrom || !(d.excp && d.ecause == CUSTOM_DBG_ENTRY))
+  if (!FLAGS_debugrom || !d.excp || d.ecause != CUSTOM_DBG_ENTRY)
     return;
   rv_debug_t debug{.enter = true, .exit = false, .cycle = d.cycle, .hart = d.hart};
   enter_debug_mode(debug);
@@ -1074,7 +1071,6 @@ void bridge::pre_step_debug_poke(hart_id_t hart, const rv_instr_t& instr) {
   }
 
   poke_mem(hart, 0, instr.pc.pc_rdata, 4 /*Size*/, opcode, false, false);
-  return;
 }
 
 void bridge::issue_whisper_mcm_read(hart_id_t hart, const mem_t& m, bool cache) {
@@ -1240,7 +1236,7 @@ void bridge::pre_step_interrupt_process(hart_id_t hart, const rv_instr_t& d) {
   // Set mip ages for resynch cases
   if (prev_hw_mip_ != hw_mip_)
     hw_mip_age_ = 0;
-  if (prev_e_mip_ != e_mip_ || msi_.size() != 0)
+  if (prev_e_mip_ != e_mip_ || !msi_.empty())
     e_mip_age_ = 0;
   for (auto& [key, value] : whisper_mip_age_)
     value++;
@@ -1921,10 +1917,7 @@ void bridge::print_resource(hart_id_t hart, const whisper_state_t& w) {
 }
 
 bool bridge::is_indirect_reg(const std::string& instr) {
-  if ((instr.find("csrr") != std::string::npos) && (instr.find("ireg") != std::string::npos)) {
-    return true;
-  }
-  return false;
+  return (instr.find("csrr") != std::string::npos) && (instr.find("ireg") != std::string::npos);
 }
 
 void bridge::step(hart_id_t hart, whisper_state_t& w) {
@@ -2329,49 +2322,43 @@ void bridge::arch_state(whisper_state_t& w) {
 }
 
 bool bridge::is_vector(const std::string& instr) {
-  if (instr.substr(0, 1) == "v")
-    return true;
-  return false;
+  return instr.substr(0, 1) == "v";
 }
 
 bool bridge::is_compressed(const std::string& instr) {
-  if (instr.substr(0, 2) == "c.")
-    return true;
-  return false;
+  return instr.substr(0, 2) == "c.";
 }
 
 bool bridge::is_ucode(const std::string& instr) {
-  if ((instr.find("mret") != std::string::npos) ||
-      (instr.find("mnret") != std::string::npos) ||
-      (instr.find("sret") != std::string::npos) ||
-      (instr.find("dret") != std::string::npos) ||
-      (instr.find("ecall") != std::string::npos) ||
-      (instr.find("ebreak") != std::string::npos) ||
-      (FLAGS_fcvt_cracked && ((instr.find("fcvt.d.l") != std::string::npos) ||
-                              (instr.find("fcvt.d.w") != std::string::npos))) ||
-      (FLAGS_scalar_fp64_er &&
-       ((instr.find("fnmadd.d") != std::string::npos) ||
-        (instr.find("fmadd.d") != std::string::npos) ||
-        (instr.find("fmsub.d") != std::string::npos) ||
-        (instr.find("fnmsub.d") != std::string::npos) ||
-        (instr.find("fadd.d") != std::string::npos) ||
-        (instr.find("fsub.d") != std::string::npos) ||
-        (instr.find("fmul.d") != std::string::npos) ||
-        (instr.find("fdiv.d") != std::string::npos) ||
-        (instr.find("fsqrt.d") != std::string::npos) ||
-        (instr.find("fsgnj.d") != std::string::npos) ||
-        (instr.find("fsgnjn.d") != std::string::npos) ||
-        (instr.find("fsgnjx.d") != std::string::npos) ||
-        (instr.find("fmin.d") != std::string::npos) ||
-        (instr.find("fmax.d") != std::string::npos) ||
-        (instr.find("fcvt.d.s") != std::string::npos) ||
-        (instr.find("fli.d") != std::string::npos) ||
-        (instr.find("fminm.d") != std::string::npos) ||
-        (instr.find("fmaxm.d") != std::string::npos) ||
-        (instr.find("fround.d") != std::string::npos) ||
-        (instr.find("froundnx.d") != std::string::npos))))
-    return true;
-  return false;
+  return (instr.find("mret") != std::string::npos) ||
+         (instr.find("mnret") != std::string::npos) ||
+         (instr.find("sret") != std::string::npos) ||
+         (instr.find("dret") != std::string::npos) ||
+         (instr.find("ecall") != std::string::npos) ||
+         (instr.find("ebreak") != std::string::npos) ||
+         (FLAGS_fcvt_cracked && ((instr.find("fcvt.d.l") != std::string::npos) ||
+                                 (instr.find("fcvt.d.w") != std::string::npos))) ||
+         (FLAGS_scalar_fp64_er &&
+          ((instr.find("fnmadd.d") != std::string::npos) ||
+           (instr.find("fmadd.d") != std::string::npos) ||
+           (instr.find("fmsub.d") != std::string::npos) ||
+           (instr.find("fnmsub.d") != std::string::npos) ||
+           (instr.find("fadd.d") != std::string::npos) ||
+           (instr.find("fsub.d") != std::string::npos) ||
+           (instr.find("fmul.d") != std::string::npos) ||
+           (instr.find("fdiv.d") != std::string::npos) ||
+           (instr.find("fsqrt.d") != std::string::npos) ||
+           (instr.find("fsgnj.d") != std::string::npos) ||
+           (instr.find("fsgnjn.d") != std::string::npos) ||
+           (instr.find("fsgnjx.d") != std::string::npos) ||
+           (instr.find("fmin.d") != std::string::npos) ||
+           (instr.find("fmax.d") != std::string::npos) ||
+           (instr.find("fcvt.d.s") != std::string::npos) ||
+           (instr.find("fli.d") != std::string::npos) ||
+           (instr.find("fminm.d") != std::string::npos) ||
+           (instr.find("fmaxm.d") != std::string::npos) ||
+           (instr.find("fround.d") != std::string::npos) ||
+           (instr.find("froundnx.d") != std::string::npos)));
 }
 
 bool bridge::is_cracked_csr(const std::string& instr) {
@@ -2522,12 +2509,12 @@ bool bridge::resynch_on_instr(const hart_id_t& hart, const std::string& instr, c
     bridge_log(cvm::MEDIUM, "<{}> Resynch: Reason=[unsupported_csr_access]\n", cycle);
     return true;
   }
-  if (FLAGS_cosim_resynch_instr != "") {
+  if (!FLAGS_cosim_resynch_instr.empty()) {
     std::stringstream ss(FLAGS_cosim_resynch_instr);
     while (ss.good()) {
       std::string s;
       std::getline(ss, s, ',');
-      if ((instr.find(s) != std::string::npos) && (s != "")) {
+      if ((instr.find(s) != std::string::npos) && (!s.empty())) {
         bridge_log(cvm::MEDIUM, "<{}> Resynch: Reason=[+cosim_resynch_instr={} for instr={}]\n", cycle, FLAGS_cosim_resynch_instr, instr);
         return true;
       }
@@ -2571,7 +2558,7 @@ bool bridge::intr_csrs_mismatch(const hart_id_t& hart, const std::string& instr,
   if (FLAGS_mip_resynch &&
       std::any_of(interrupt_csrs_to_resynch_.begin(), interrupt_csrs_to_resynch_.end(),
                   [csr_addr](csr_base* csr) { return csr->address == csr_addr; })) {
-    if (dut != "" && iss != "") {
+    if (!dut.empty() && !iss.empty()) {
       uint64_t dut_val = std::stoull(dut, nullptr, 16);
       uint64_t iss_val = std::stoull(iss, nullptr, 16);
       auto dut_val_diff = dut_val & ~iss_val;
@@ -2628,13 +2615,13 @@ bool bridge::intr_csrs_mismatch(const hart_id_t& hart, const std::string& instr,
     }
   }
   if (FLAGS_topei_resynch && (csr_addr == mtopei.address || csr_addr == stopei.address || csr_addr == vstopei.address)) {
-    if (e_mip_age_ < FLAGS_mip_resynch_threshold || msi_.size() != 0) {
+    if (e_mip_age_ < FLAGS_mip_resynch_threshold || !msi_.empty()) {
       bridge_log(cvm::MEDIUM, "<{}> Resynch: Reason=[topei_mismatch]\n", cycle);
       return true;
     }
   }
   if (FLAGS_topei_resynch && (csr_addr == hgeip.address)) {
-    if (e_mip_age_ < FLAGS_mip_resynch_threshold || msi_.size() != 0) {
+    if (e_mip_age_ < FLAGS_mip_resynch_threshold || !msi_.empty()) {
       bridge_log(cvm::MEDIUM, "<{}> Resynch: Reason=[hgeip_mismatch]\n", cycle);
       return true;
     }
@@ -2644,9 +2631,7 @@ bool bridge::intr_csrs_mismatch(const hart_id_t& hart, const std::string& instr,
 
 bool bridge::debug_mem_access(const uint64_t& pa) {
   uint32_t cluster_id = 0;
-  if (debug_mode_ && pa >= generate_dm_device_addr(cluster_id) + FLAGS_debug_mem_base_offset && pa < (generate_dm_device_addr(cluster_id) + FLAGS_debug_mem_base_offset + FLAGS_debug_mem_size))
-    return true;
-  return false;
+  return debug_mode_ && pa >= generate_dm_device_addr(cluster_id) + FLAGS_debug_mem_base_offset && pa < (generate_dm_device_addr(cluster_id) + FLAGS_debug_mem_base_offset + FLAGS_debug_mem_size);
 }
 
 bool bridge::unsupported_mmr_access(const uint64_t& pa) {
@@ -2663,28 +2648,21 @@ bool bridge::htif_read(const uint64_t& pa) {
 }
 
 bool bridge::hpm_counter_read(const std::string& instr) {
-  if ((instr.find("hpmcounter") != std::string::npos) ||
-      (instr.find("time") != std::string::npos) ||
-      (instr.find("stimecmp") != std::string::npos) ||
-      (instr.find("vstimecmp") != std::string::npos) ||
-      (instr.find("scountovf") != std::string::npos) || //FIXME: poke events to whisper
-      (instr.find("cycle") != std::string::npos))
-    return true;
-  return false;
+  return ((instr.find("hpmcounter") != std::string::npos) ||
+          (instr.find("time") != std::string::npos) ||
+          (instr.find("stimecmp") != std::string::npos) ||
+          (instr.find("vstimecmp") != std::string::npos) ||
+          (instr.find("scountovf") != std::string::npos) || //FIXME: poke events to whisper
+          (instr.find("cycle") != std::string::npos));
 }
 
 bool bridge::unsupported_csr_access(const std::string& instr) {
-  if ((instr.find("fe_dbg_mux_sel") != std::string::npos) ||
-      ((instr.find("c_") != std::string::npos) && !(is_csr_allowlist(instr.substr(4))))) {
-    return true;
-  }
-  return false;
+  return (instr.find("fe_dbg_mux_sel") != std::string::npos) ||
+         ((instr.find("c_") != std::string::npos) && !(is_csr_allowlist(instr.substr(4))));
 }
 
 bool bridge::cbo_inv_access(const uint64_t& pa) {
-  if ((pa >> 6) == (curr_cbo_inv_addr_ >> 6))
-    return true;
-  return false;
+  return (pa >> 6) == (curr_cbo_inv_addr_ >> 6);
 }
 
 bool bridge::uart_access(const uint64_t& pa) {
@@ -2692,9 +2670,7 @@ bool bridge::uart_access(const uint64_t& pa) {
 }
 
 bool bridge::sc_slice_status(const uint64_t& pa) {
-  if ((pa & 0xffffffffffff0fff) == sc_slice_base_)
-    return true;
-  return false;
+  return (pa & 0xffffffffffff0fff) == sc_slice_base_;
 }
 
 // Poke resources in whisper
@@ -3022,7 +2998,7 @@ uint64_t bridge::translate(hart_id_t hart, uint64_t va, uint8_t priv, memclass_t
   bool x = (memclass == memclass_t::fetch);
   bool sup = (priv == HS);
 
-  if (twoStage_ == true)
+  if (twoStage_)
     sup = false;
 
   if ((!cvm::registry::messenger.call<whisperClient<uint64_t>::whisperTranslateRPC>(cvm::topology::get_from_hierarchy("TOP.PLATFORM.WHISPER_CLIENT", 0), hart, va, r, w, x, twoStage_, sup, pa, valid) || !valid) && FLAGS_whisper_client_check) {
@@ -3503,7 +3479,7 @@ void bridge::defer_interrupt(hart_id_t hart, uint64_t cycle, uint64_t mip) {
     return;
   }
 
-  deferred_intr_ = (mip != 0) ? true : false;
+  deferred_intr_ = mip != 0;
 }
 
 void bridge::defer_nmi(hart_id_t hart, uint64_t cycle, uint64_t nmip) {
@@ -3610,7 +3586,7 @@ void bridge::peek_seip(hart_id_t hart, uint64_t time, bool& seip) {
   }
 
   bridge_log(cvm::MEDIUM, "<{}> Whisper peek: seip: {}\n", time, w_seip);
-  seip = w_seip ? true : false;
+  seip = w_seip != 0;
 }
 
 void bridge::process_debug_haltreq(bool haltreq) {
@@ -3785,12 +3761,12 @@ uint64_t bridge::modify_csr_mask(hart_id_t hart, uint64_t addr, uint64_t data, u
   if ((addr == mseccfg.address) || (addr == menvcfg.address) || (addr == henvcfg.address) || (addr == senvcfg.address) || (addr == hstatus.address)) {
     if (addr == hstatus.address) {
       uint16_t pmm = (((data & result) >> 48) & 0x3);
-      if (!(pmm == 0 || pmm == 2)) {
+      if (pmm != 0 && pmm != 2) {
         result = result & 0xfffcffffffffffffULL;
       }
     } else {
       uint16_t pmm = (((data & result) >> 32) & 0x3);
-      if (!(pmm == 0 || pmm == 2)) {
+      if (pmm != 0 && pmm != 2) {
         result = result & 0xfffffffcffffffffULL;
       }
     }
@@ -4097,7 +4073,7 @@ void bridge::report_metrics() {
     print(cvm::NONE, "INFO_PASS_METRIC:{{\"hart{}_vec_instrs_{}\": {}}}\n", id_, vtype_name, count);
 
   // Whisper csr values
-  const bool dump_csr_metrics = FLAGS_csr_metrics || mismatch_res_ != "";
+  const bool dump_csr_metrics = FLAGS_csr_metrics || !mismatch_res_.empty();
   bool valid;
 
   if (dump_csr_metrics) {
@@ -4113,7 +4089,7 @@ void bridge::report_metrics() {
       }
     }
   }
-  if (mismatch_res_ != "") {
+  if (!mismatch_res_.empty()) {
     print(cvm::NONE, "INFO_PASS_METRIC:{{\"hart{}_mismatch_resource\": \"{}\"}}\n", id_, mismatch_res_);
     print(cvm::NONE, "INFO_PASS_METRIC:{{\"hart{}_mismatch_dut_val\": \"{}\"}}\n", id_, mismatch_dut_);
     print(cvm::NONE, "INFO_PASS_METRIC:{{\"hart{}_mismatch_iss_val\": \"{}\"}}\n", id_, mismatch_iss_);

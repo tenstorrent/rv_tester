@@ -232,7 +232,7 @@ void external_interrupt_sequence::on_sysmod_tick(uint64_t advance) {
   if (!FLAGS_disable_vs_imsic_intr)
     intr_vs_id = (rng1() % FLAGS_imsic_vs_id_threshold) + 1;
 
-  bool exp_err_rsp = (intr_hart < FLAGS_num_harts) ? false : true;
+  bool exp_err_rsp = intr_hart >= FLAGS_num_harts;
 
   log(cvm::HIGH, "[ExtInterruptSeq] Driving random imsic_intr num={} file={} hart={}\n", intr_num, intr_file, intr_hart);
   send_msi(intr_num, intr_file, intr_hart, intr_vs_id, false, exp_err_rsp);
@@ -255,7 +255,7 @@ void external_interrupt_sequence::on_directed_msi(const directed_msi_request_t& 
   unsigned intr_hart = (req.packed_data >> 16) & 0xfff;
   unsigned vs_id = (req.packed_data >> 28) & 0x3f;
   bool disable_vs_rand = (req.packed_data >> 40) & 0x1;
-  bool exp_err_rsp = (intr_hart < FLAGS_num_harts) ? false : true;
+  bool exp_err_rsp = intr_hart >= FLAGS_num_harts;
 
   log(cvm::HIGH, "[ExtInterruptSeq] Directed MSI: num={} file={} hart={} vs_id={}\n",
       req.intr_num, intr_file, intr_hart, vs_id);

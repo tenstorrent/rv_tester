@@ -32,6 +32,7 @@ namespace {
 std::string popen_capture(const std::string& cmd) {
   std::array<char, 256> buffer;
   std::string result;
+  // NOLINTNEXTLINE(cert-env33-c): the command is built from testbench plusargs and relies on shell expansion.
   std::unique_ptr<FILE, decltype(&pclose)> pipe(popen(cmd.c_str(), "r"), pclose);
   if (!pipe)
     return result;

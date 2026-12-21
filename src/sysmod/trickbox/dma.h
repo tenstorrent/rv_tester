@@ -32,7 +32,7 @@ class dma : public subdevice {
 public:
   dma(const std::string& tag, uint64_t addr, unsigned hartCount, cvm::topology::loc_t loc, mem_manager& m_, io_coh_helper* io_coh_helper_ptr = nullptr);
   // Destructor.
-  virtual ~dma();
+  ~dma() override;
 
   void configure() override;
 
@@ -73,8 +73,8 @@ public:
   // software interrupt entries, if length is not 8 for
   // timer/time-compare entries.
 
-  virtual void write(uint64_t addr, size_t length, const data_t& data,
-                     const strb_t& strb) override;
+  void write(uint64_t addr, size_t length, const data_t& data,
+             const strb_t& strb) override;
   void reset() override {
   }
 

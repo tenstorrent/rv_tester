@@ -1,4 +1,5 @@
 load("@rules_hdl//verilog:providers.bzl", "verilog_library")
+load("//scripts/rvt_lint:defs.bzl", "sv_lint")
 load("//test:verilator.bzl", "verilator_cc_library")
 
 # Verilator-side of the sw_testbench, split out so the parent
@@ -8,6 +9,16 @@ load("//test:verilator.bzl", "verilator_cc_library")
 # sw_16c builds with CACHE_MODEL_EN to cover the cache-model ports with more
 # than 8 harts.
 harnesses = ["sw_1c", "sw_2c", "sw_8c", "sw_16c"]
+
+common_defines = [
+    "DMI_TB_WRITES_UNSUPPORTED",
+    "TRACE_CHECKS_UNSUPPORTED",
+]
+
+harness_defines = {
+    name: common_defines + (["CACHE_MODEL_EN"] if name == "sw_16c" else [])
+    for name in harnesses
+}
 
 [
     [
@@ -26,10 +37,13 @@ harnesses = ["sw_1c", "sw_2c", "sw_8c", "sw_16c"]
         verilator_cc_library(
             name = name + "_tb_veri_lib",
             module = name + "_top",
-            vopts = [
-                "+define+DMI_TB_WRITES_UNSUPPORTED",
-                "+define+TRACE_CHECKS_UNSUPPORTED",
-            ] + (["+define+CACHE_MODEL_EN"] if name == "sw_16c" else []),
+            vopts = ["+define+" + define for define in harness_defines[name]],
+        ),
+
+        sv_lint(
+            name = name + "_lint",
+            module = name + "_top",
+            defines = harness_defines[name],
         ),
 
         cc_binary(

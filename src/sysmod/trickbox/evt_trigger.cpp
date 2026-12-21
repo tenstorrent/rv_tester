@@ -44,7 +44,6 @@ void evt_trigger::read_dev(uint64_t addr, size_t length, data_t& data) {
   d = offset < 1024 ? tboxmem_[offset] : 0;
   cvm::log(cvm::HIGH, "[evt_trigger] read: data {:#x} \n", d);
   serializeInt(d, length, data);
-  return;
 }
 cvm::messenger::task<void>
 evt_trigger::read(uint64_t /*addr*/, size_t /*length*/, data_t& /*data*/) {

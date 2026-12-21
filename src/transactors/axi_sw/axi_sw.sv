@@ -27,13 +27,12 @@
 `define AXI_SW_DPI_FIFO(name, T, DEPTH, clk, sys_reset, reset_n, update_rptr, rptr_updated, empty, full, out, rptr) \
     localparam type         name``_idx_t = logic[$clog2(DEPTH  )-1:0];               \
     localparam type         name``_ptr_t = logic[$clog2(DEPTH+1)-1:0];               \
-    localparam name``_ptr_t name``_D     = name``_ptr_t'(DEPTH);                     \
                                                                                      \
     T name``_q[DEPTH];                                                               \
     name``_ptr_t name``_size, name``_wptr, name``_wptr_nxt;                          \
                                                                                      \
     assign name``_size  = name``_wptr - rptr;                                        \
-    assign full  = name``_size == name``_D;                                          \
+    assign full  = name``_size == name``_ptr_t'(DEPTH);                              \
     assign empty = name``_size == '0;                                                \
                                                                                      \
     always @(posedge clk) begin                                                      \
@@ -43,7 +42,7 @@
         name``_wptr   <= name``_wptr_nxt;                                            \
     end                                                                              \
                                                                                      \
-    assign out = name``_q[name``_idx_t'(rptr % name``_D)];                           \
+    assign out = name``_q[name``_idx_t'(rptr % name``_ptr_t'(DEPTH))];               \
     `AXI_SW_DPI_FIFO_RESET(name)
 
 module axi_sw #(
@@ -55,6 +54,7 @@ module axi_sw #(
   parameter int unsigned USER_WIDTH = 32'd1,
 
   parameter int unsigned LOCATION   =     0,
+  // rvt_lint: waive unused-parameter param_naming -- set by name in the generated AXI instantiation
   parameter string tag = "notag",
   parameter int unsigned R_Q_MAX    = 32'd0,
   parameter int unsigned B_Q_MAX    = 32'd0,
@@ -97,7 +97,6 @@ module axi_sw #(
   input  prot_t            axi_mst_ar_prot,
   input  qos_t             axi_mst_ar_qos,
   input  region_t          axi_mst_ar_region,
-  input  atop_t            axi_mst_ar_atop,
   input  user_t            axi_mst_ar_user,
 
   input  logic             axi_mst_aw_valid,
@@ -161,14 +160,9 @@ module axi_sw #(
     shortint unsigned latency;
   } b_t;
 
-  typedef byte unsigned dpi_data[DATA_WIDTH/$bits(byte)];
-  typedef byte unsigned dpi_strb[STRB_WIDTH/$bits(byte)];
+  typedef byte unsigned dpi_data[DATA_WIDTH/8];
 
-  typedef int unsigned UI;
-  typedef byte unsigned UB;
-  typedef longint unsigned UL;
-
-  logic b_queue_empty, b_queue_full;
+  logic b_queue_empty, unused_b_queue_full;
   logic r_queue_empty, r_queue_full;
 
   import "DPI-C" context function byte unsigned axi_sw_reset_ptrs(int unsigned location);
@@ -207,7 +201,7 @@ module axi_sw #(
                 for (int i = 0; i < S; i++) begin                                                                                               \
                     d[8*i +: 8] = data[i];                                                                                                      \
                 end                                                                                                                             \
-                rd = '{id: id_t'(id), data: data_t'(d), resp: 2'(resp), last: 1'(last), latency: 16'(latency)};                                 \
+                rd = '{id: id_t'(id), data: d, resp: 2'(resp), last: 1'(last), latency: latency};                                               \
                 `AXI_SW_DPI_FIFO_PUSH(axi_sw_r,R_Q_MAX,rd,r_queue_rptr)                                                                         \
             end                                                                                                                                 \
         endfunction                                                                                                                             \
@@ -252,6 +246,12 @@ module axi_sw #(
     .d           ({axi_mst_aw_id, axi_mst_aw_lock? RESP_EXOKAY : RESP_OKAY}    ),
     .push        (axi_mst_aw_valid && axi_slv_aw_ready && fast_b_response),
     .q           ({fast_axi_slv_b_id , fast_axi_slv_b_resp}    ),
+    .size        (),
+    .push_ptr    (),
+    .pop_ptr     (),
+    .push_idx    (),
+    .pop_idx     (),
+    .next_pop_idx(),
     .pop         (axi_slv_b_valid && axi_mst_b_ready && fast_b_response)
   );
 
@@ -267,8 +267,16 @@ module axi_sw #(
     .d           (1'b1                                                ),
     .push        (axi_mst_w_valid && axi_slv_w_ready && axi_mst_w_last && fast_b_response),
     .q           (                                                    ),
+    .size        (),
+    .push_ptr    (),
+    .pop_ptr     (),
+    .push_idx    (),
+    .pop_idx     (),
+    .next_pop_idx(),
     .pop         (axi_slv_b_valid && axi_mst_b_ready && fast_b_response)
   );
+
+  b_t b;
 
   always_comb begin
     axi_slv_b_id = 'X;
@@ -306,9 +314,11 @@ module axi_sw #(
           end                                                                        \
       end
 
+  // rvt_lint: waive-start blocking_in_seq -- the seed must be visible to the LFSR, which loads it on the same sys_reset edge
   `AXI_SW_TOGGLE_READY(aw)
   `AXI_SW_TOGGLE_READY(ar)
   `AXI_SW_TOGGLE_READY(w)
+  // rvt_lint: waive-stop blocking_in_seq
 
   `undef AXI_SW_TOGGLE_READY
 
@@ -334,11 +344,10 @@ module axi_sw #(
 
   logic b_queue_rptr_incremented;
   logic [$clog2(B_Q_MAX+1)-1:0] b_queue_rptr;
-  b_t b;
-    `AXI_SW_DPI_FIFO(axi_sw_b, b_t, B_Q_MAX, clk, sys_reset, reset_n, axi_slv_b_valid && axi_mst_b_ready, b_queue_rptr_incremented, b_queue_empty, b_queue_full, b, b_queue_rptr)
+    `AXI_SW_DPI_FIFO(axi_sw_b, b_t, B_Q_MAX, clk, sys_reset, reset_n, axi_slv_b_valid && axi_mst_b_ready, b_queue_rptr_incremented, b_queue_empty, unused_b_queue_full, b, b_queue_rptr)
 
   function automatic void axi_sw_b(int unsigned id, byte unsigned resp, shortint unsigned latency);
-    b_t bd = '{id: id_t'(id), resp: 2'(resp), latency: 16'(latency)};
+    b_t bd = '{id: id_t'(id), resp: 2'(resp), latency: latency};
     `AXI_SW_DPI_FIFO_PUSH(axi_sw_b, B_Q_MAX, bd, b_queue_rptr)
   endfunction
   export "DPI-C" function axi_sw_b;
@@ -353,7 +362,7 @@ module axi_sw #(
     if (!reset_n) begin
       clocks <= '0;
     end else begin
-      clocks <= clocks + 64'(1);
+      clocks <= clocks + 64'd1;
     end
   end
 
@@ -436,23 +445,25 @@ module axi_sw #(
   always @(posedge clk) begin
     if (sys_reset) begin
       /* verilator lint_off BLKSEQ */
-      axi_sw_read_latency_max        = cvm_plusargs::get_int("axi_sw_read_latency_max");
-      axi_sw_read_latency_fixed      = cvm_plusargs::get_int("axi_sw_read_latency_fixed");
-      read_latency_timeout_threshold = cvm_plusargs::get_int("axi_sw_read_latency_timeout_threshold");
-      read_latency_fifo_threshold    = cvm_plusargs::get_int("axi_sw_read_latency_fifo_threshold");
+      // rvt_lint: waive-start blocking_in_seq -- the plusarg values are combined and range-checked in the same evaluation
+      axi_sw_read_latency_max        = unsigned'(cvm_plusargs::get_int("axi_sw_read_latency_max"));
+      axi_sw_read_latency_fixed      = unsigned'(cvm_plusargs::get_int("axi_sw_read_latency_fixed"));
+      read_latency_timeout_threshold = unsigned'(cvm_plusargs::get_int("axi_sw_read_latency_timeout_threshold"));
+      read_latency_fifo_threshold    = unsigned'(cvm_plusargs::get_int("axi_sw_read_latency_fifo_threshold"));
       reorder_latency_timeout        = cvm_plusargs::get_uint("axi_sw_reorder_timeout");
       reorder_window                 = cvm_plusargs::get_uint("axi_sw_reorder_window") != 0;
       fast_b_response                = cvm_plusargs::get_bool("axi_sw_fast_write_response") != 0;
       read_latency       = (axi_sw_read_latency_fixed != 0) ? axi_sw_read_latency_fixed : axi_sw_read_latency_max;
       read_latency_fixed = axi_sw_read_latency_fixed != 0;
+      // rvt_lint: waive-stop blocking_in_seq
       /* verilator lint_on BLKSEQ */
-      if (read_latency >= (32'(1)) << CW) $error("Error: +axi_sw_read_latency_max/+axi_sw_read_latency_fixed (%0d) overflows counter width (%0d)", read_latency, CW);
+      if (read_latency >= (32'd1 << CW)) $error("Error: +axi_sw_read_latency_max/+axi_sw_read_latency_fixed (%0d) overflows counter width (%0d)", read_latency, CW);
       if (read_latency != 0 && read_latency_timeout_threshold > read_latency) $error("Error: +axi_flush_threshold (%0d) > +axi_sw_read_latency_max/+axi_sw_read_latency_fixed (%0d)", read_latency_timeout_threshold, read_latency);
     end
   end
 
-  localparam AR_HISTORY_Q_MAX = 128;
-  localparam AW_HISTORY_Q_MAX = 128;
+  localparam int unsigned AR_HISTORY_Q_MAX = 128;
+  localparam int unsigned AW_HISTORY_Q_MAX = 128;
 
   logic                   ar_history_empty;
   logic [CW         -1:0] ar_history_q;
@@ -470,12 +481,15 @@ module axi_sw #(
     .q(ar_history_q),
     .full(ar_history_full),
     .size(ar_history_size),
-    .empty(ar_history_empty)
+    .empty(ar_history_empty),
+    .push_ptr    (),
+    .pop_ptr     (),
+    .push_idx    (),
+    .pop_idx     (),
+    .next_pop_idx()
   );
 
   logic                   aw_history_empty;
-  logic [CW         -1:0] aw_history_q;
-  logic [$clog2(AW_HISTORY_Q_MAX+1)-1:0] aw_history_size;
 
   rv_tester_fifo #(
     .D(AW_HISTORY_Q_MAX),
@@ -486,10 +500,15 @@ module axi_sw #(
     .push(axi_mst_aw_valid && axi_slv_aw_ready && !fast_b_response),
     .d(CW'(clocks)),
     .pop (axi_slv_b_valid  && axi_mst_b_ready && !fast_b_response), // axi_sw_r_wptr != axi_sw_r_wptr_nxt
-    .q(aw_history_q),
+    .q(),
     .full(aw_history_full),
-    .size(aw_history_size),
-    .empty(aw_history_empty)
+    .size(),
+    .empty(aw_history_empty),
+    .push_ptr    (),
+    .pop_ptr     (),
+    .push_idx    (),
+    .pop_idx     (),
+    .next_pop_idx()
   );
 
   assign read_latency_requirement_met = !read_latency_fixed || ar_history_empty || (CW'(clocks) - ar_history_q) >= CW'(read_latency);
@@ -501,12 +520,9 @@ module axi_sw #(
   );
 
   logic flushed;
-  logic flushing;
   logic [$bits(axi_sw_r_wptr)-1:0] axi_sw_r_wptr_prev;
 
   always_ff @(posedge clk) begin
-    flushing <= '0;
-
     if (!reset_n) begin
       flushed <= '0;
     end else if (flushed) begin  // on zebu it takes some number of clocks for the export called by this import to take affect
@@ -526,7 +542,6 @@ module axi_sw #(
           if (success == '0 && (fifo_critical || timeout_critical)) begin
             $error("Error: couldn't maintain requested axi read latency");
           end
-          flushing <= '1;
           flushed <= success != '0;
           axi_sw_r_wptr_prev <= axi_sw_r_wptr;
         end
@@ -565,7 +580,9 @@ module axi_sw_mst #(
   parameter int unsigned USER_WIDTH = 32'd0,
 
   parameter int unsigned LOCATION   =     0,
+  // rvt_lint: waive unused-parameter -- set by name in the generated AXI instantiation
   parameter int NUM                 =    -1,
+  // rvt_lint: waive unused-parameter param_naming -- set by name in the generated AXI instantiation
   parameter string tag = "notag",
   parameter int unsigned AR_Q_MAX   = 32'd0,
   parameter int unsigned AW_Q_MAX   = 32'd0,
@@ -651,8 +668,8 @@ module axi_sw_mst #(
   output AW_Q_PTR_TYPE aw_q_ptrs,
   output W_Q_PTR_TYPE w_q_ptrs
 );
-  typedef byte unsigned dpi_data[DATA_WIDTH/$bits(byte)];
-  typedef byte unsigned dpi_strb[STRB_WIDTH/$bits(byte)];
+  typedef byte unsigned dpi_data[DATA_WIDTH/8];
+  typedef byte unsigned dpi_strb[STRB_WIDTH/8];
 
   typedef struct packed {
     id_t              id;
@@ -716,15 +733,15 @@ module axi_sw_mst #(
     if (!reset_n) begin
       clocks <= '0;
     end else begin
-      clocks <= clocks + 64'(1);
+      clocks <= clocks + 64'd1;
     end
   end
 
-  logic ar_queue_rptr_incremented, ar_queue_empty, ar_queue_full;
+  logic ar_queue_rptr_incremented, ar_queue_empty, unused_ar_queue_full;
   logic [$clog2(AR_Q_MAX+1)-1:0] ar_queue_rptr;
   ar_t ar;
 
-    `AXI_SW_DPI_FIFO(axi_sw_mst_ar, ar_t, AR_Q_MAX, clk, sys_reset, reset_n, axi_slv_ar_ready && axi_mst_ar_valid, ar_queue_rptr_incremented, ar_queue_empty, ar_queue_full, ar, ar_queue_rptr)
+    `AXI_SW_DPI_FIFO(axi_sw_mst_ar, ar_t, AR_Q_MAX, clk, sys_reset, reset_n, axi_slv_ar_ready && axi_mst_ar_valid, ar_queue_rptr_incremented, ar_queue_empty, unused_ar_queue_full, ar, ar_queue_rptr)
 
   function void axi_sw_mst_ar(int unsigned id, longint unsigned addr, byte unsigned len, byte unsigned size, byte unsigned burst, byte unsigned lock, byte unsigned cache, byte unsigned prot, byte unsigned qos, byte unsigned region, byte unsigned user);
     ar_t p;
@@ -763,11 +780,11 @@ module axi_sw_mst #(
     end
   end
 
-  logic aw_queue_rptr_incremented, aw_queue_empty, aw_queue_full;
+  logic aw_queue_rptr_incremented, aw_queue_empty, unused_aw_queue_full;
   logic [$clog2(AW_Q_MAX+1)-1:0] aw_queue_rptr;
   aw_t aw;
 
-    `AXI_SW_DPI_FIFO(axi_sw_mst_aw, aw_t, AW_Q_MAX, clk, sys_reset, reset_n, axi_slv_aw_ready && axi_mst_aw_valid, aw_queue_rptr_incremented, aw_queue_empty, aw_queue_full, aw, aw_queue_rptr)
+    `AXI_SW_DPI_FIFO(axi_sw_mst_aw, aw_t, AW_Q_MAX, clk, sys_reset, reset_n, axi_slv_aw_ready && axi_mst_aw_valid, aw_queue_rptr_incremented, aw_queue_empty, unused_aw_queue_full, aw, aw_queue_rptr)
 
   function void axi_sw_mst_aw(int unsigned id, longint unsigned addr, byte unsigned len, byte unsigned size, byte unsigned burst, byte unsigned lock, byte unsigned cache, byte unsigned prot, byte unsigned qos, byte unsigned region, byte unsigned atop, byte unsigned user);
     aw_t p;
@@ -808,17 +825,17 @@ module axi_sw_mst #(
     end
   end
 
-  logic w_queue_rptr_incremented, w_queue_empty, w_queue_full;
+  logic w_queue_rptr_incremented, w_queue_empty, unused_w_queue_full;
   logic [$clog2(W_Q_MAX+1)-1:0] w_queue_rptr;
   w_t w;
 
-    `AXI_SW_DPI_FIFO(axi_sw_mst_w, w_t, W_Q_MAX, clk, sys_reset, reset_n, axi_slv_w_ready && axi_mst_w_valid, w_queue_rptr_incremented, w_queue_empty, w_queue_full, w, w_queue_rptr)
+    `AXI_SW_DPI_FIFO(axi_sw_mst_w, w_t, W_Q_MAX, clk, sys_reset, reset_n, axi_slv_w_ready && axi_mst_w_valid, w_queue_rptr_incremented, w_queue_empty, unused_w_queue_full, w, w_queue_rptr)
 
   `define AXI_SW_MST_W(data, strb, last)                    \
         w_t p;                                            \
         data_t d;                                         \
         strb_t s;                                         \
-        if ($size(data) != DATA_WIDTH/$size(byte)) begin  \
+        if ($size(data) != int'(DATA_WIDTH)/8) begin      \
             $error();                                     \
         end                                               \
         for (int i = 0; i < $size(dpi_data); i++) begin   \
@@ -868,19 +885,14 @@ module axi_sw_mst #(
   //bit [63:0] clocks;
   always @(posedge clk) begin
     if (sys_reset) begin
-      /* verilator lint_off BLKSEQ */
-      brdy_hi      = cvm_plusargs::get_int("axi_mst_brdy_high");
-      brdy_low     = cvm_plusargs::get_int("axi_mst_brdy_low");
-      rrdy_hi      = cvm_plusargs::get_int("axi_mst_rrdy_high");
-      rrdy_low     = cvm_plusargs::get_int("axi_mst_rrdy_low");
+      brdy_hi      <= unsigned'(cvm_plusargs::get_int("axi_mst_brdy_high"));
+      brdy_low     <= unsigned'(cvm_plusargs::get_int("axi_mst_brdy_low"));
+      rrdy_hi      <= unsigned'(cvm_plusargs::get_int("axi_mst_rrdy_high"));
+      rrdy_low     <= unsigned'(cvm_plusargs::get_int("axi_mst_rrdy_low"));
       /* verilator lint_off WIDTHTRUNC */
-      axi_sw_rsp_toggle_en = cvm_plusargs::get_bool("axi_sw_rsp_toggle_en") != 0;
+      axi_sw_rsp_toggle_en <= cvm_plusargs::get_bool("axi_sw_rsp_toggle_en") != 0;
       /* verilator lint_on WIDTHTRUNC */
-      axi_sw_rsp_toggle_start = cvm_plusargs::get_ulongint("axi_sw_rsp_toggle_start");
-      //clocks = 0;
-      /* verilator lint_on BLKSEQ */
-    end else begin
-      //clocks = clocks + 1;
+      axi_sw_rsp_toggle_start <= cvm_plusargs::get_ulongint("axi_sw_rsp_toggle_start");
     end
   end
 

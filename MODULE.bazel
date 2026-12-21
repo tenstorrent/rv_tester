@@ -38,6 +38,8 @@ archive_override(
     urls = ["https://github.com/erenon/bazel_clang_tidy/archive/db677011c7363509a288a9fb3bf0a50830bbf791.tar.gz"],
     strip_prefix = "bazel_clang_tidy-db677011c7363509a288a9fb3bf0a50830bbf791",
     integrity = "sha256-cjoiSKMv0j33LPlj9Kf0BEBYy9wJoa1+jvZ/0WwHM0Y=",
+    patches = ["//bazel:bazel_clang_tidy_skip_headers.patch"],
+    patch_strip = 1,
 )
 single_version_override(
     module_name = "rules_verilator",

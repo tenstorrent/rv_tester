@@ -49,7 +49,7 @@ module rv_tester_sync3 (
                         output logic q
                         );
 
-  logic sync1, sync2, sync3;
+  logic sync1, sync2;
 
   always_ff @(posedge clk) begin
     sync1 <= d;
@@ -82,33 +82,35 @@ module rv_tester_ram #(
   // Internal RAM storage
   DATA_TYPE ram[SIZE];
 
-  if (WRITE_ALL && NUM_WRITE_PORTS != SIZE) $error("%0m: When WRITE_ALL NUM_WRITE_PORTS (%0d) must equal SIZE (%0d)", NUM_WRITE_PORTS, SIZE);
+  if (WRITE_ALL && NUM_WRITE_PORTS != SIZE) begin : g_write_all_check
+    $error("%0m: When WRITE_ALL NUM_WRITE_PORTS (%0d) must equal SIZE (%0d)", NUM_WRITE_PORTS, SIZE);
+  end
 
   // Write logic
-  if (!WRITE_ALL) begin
-    for (genvar j = 0; j < NUM_WRITE_PORTS; j++) begin
+  if (!WRITE_ALL) begin : g_write_addressed
+    for (genvar j = 0; j < NUM_WRITE_PORTS; j++) begin : g_port
       always_ff @(posedge clk) begin
         if (wr_en[j]) begin
           ram[wr_addr[j]] <= wr_data[j];
         end
       end
-end
-  end else begin
+    end
+  end else begin : g_write_all
     always_ff @(posedge clk) begin
-      for (int j = 0; j < NUM_WRITE_PORTS; j++) begin
+      for (int unsigned j = 0; j < NUM_WRITE_PORTS; j++) begin
         if (wr_en[j]) begin
           ram[j] <= wr_data[j];
         end
       end
     end
-end
+  end
 
   // Read logic (synchronous)
   for (genvar i = 0; i < NUM_READ_PORTS; i++) begin : gen_read
     always_ff @(posedge clk) begin
       rd_data[i] <= ram[rd_addr[i]];
     end
-end
+  end
 
 endmodule
 
@@ -134,13 +136,13 @@ module rv_tester_fifo #(
                           output idx_t                next_pop_idx
                           );
 
-  if ((D & (D-1)) != 0)
+  if ((D & (D-1)) != 0) begin : g_depth_check
     $error("Depth %0d not a power of 2, modulo operator below is going to be more gates", D);
+  end
 
   ptr_t rptr, wptr, rptr_nxt, wptr_nxt;
 
   // RAM interface signals
-  idx_t ram_rd_addr [1];
   T ram_rd_data [1];
 
   // Array connections for single-port RAM

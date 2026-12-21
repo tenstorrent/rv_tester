@@ -137,7 +137,7 @@ private:
   // would also have much better guarantees.
   cvm::messenger::task<bool> pop_reorder_q(bool oldest) {
 
-    if (!a_window_.size())
+    if (a_window_.empty())
       co_return false;
 
     unsigned position = oldest ? 0 : cvm::rand::lcg::generate(a_window_.size());
@@ -169,7 +169,7 @@ private:
       }
 
       a_window_.erase(it);
-      co_await a(std::move(aaa));
+      co_await a(aaa);
 
       // we're guaranteed to not co_await in a() if aw, so this is safe to do
       auto it2 = w_window_.begin() + prior_writes;
@@ -180,7 +180,7 @@ private:
       }
     } else {
       a_window_.erase(it);
-      co_await a(std::move(aaa));
+      co_await a(aaa);
     }
 
     co_return true;
@@ -194,9 +194,9 @@ private:
                            axi::cache_mem_attr_t(aw.cache), aw.prot, aw.qos, aw.region, aw.atop, aw.user};
 
     if (FLAGS_axi_sw_reorder_window <= 1)
-      co_await a(std::move(aa));
+      co_await a(aa);
     else {
-      a_window_.push_back(std::move(aa));
+      a_window_.push_back(aa);
       if (a_window_.size() >= FLAGS_axi_sw_reorder_window)
         co_await pop_reorder_q(false);
     }
@@ -213,9 +213,9 @@ private:
 
     ++pending_reads_;
     if (FLAGS_axi_sw_reorder_window <= 1)
-      co_await a(std::move(aa));
+      co_await a(aa);
     else {
-      a_window_.push_back(std::move(aa));
+      a_window_.push_back(aa);
       if (a_window_.size() >= FLAGS_axi_sw_reorder_window)
         co_await pop_reorder_q(false);
     }
@@ -312,7 +312,7 @@ private:
   }
 
   cvm::messenger::task<void> process(const axi_sw_defs::reorder_q_flush_t&) {
-    if (a_window_.size() != 0) {
+    if (!a_window_.empty()) {
       co_await pop_reorder_q(true);
       all_resp();
     }
@@ -355,7 +355,7 @@ private:
       b_dpi_fifo_.wptr_ = (b_dpi_fifo_.wptr_ + 1) % b_dpi_fifo_.ptr_max_;
       {
         std::lock_guard<std::mutex> l(b_q_mutex_);
-        b_q_.emplace(std::move(result));
+        b_q_.emplace(result);
       }
 
       cvm::registry::callbacks.push(

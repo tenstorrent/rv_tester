@@ -52,7 +52,7 @@ private:
   template <typename... Args>
   inline void log(cvm::verbosity_level level, const std::string& fmt_string, Args&&... args) {
     if (FLAGS_enable_external_interrupt_sequence_debug)
-      sequence_log_file_(cvm::NONE, fmt_string, std::forward<Args>(args)...);
+      sequence_log_file_(cvm::NONE, fmt_string, args...);
     cvm::log(level, fmt_string, std::forward<Args>(args)...);
   }
 

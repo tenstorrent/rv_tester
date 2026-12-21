@@ -9,7 +9,7 @@
 trickbox::trickbox(const std::string& tag, uint64_t addr, unsigned, cvm::topology::loc_t loc)
     : device(tag, addr, 0x1c00000 /* size */, loc, &trickbox::write, &trickbox::read, this) {
 
-  if (FLAGS_load != "") {
+  if (!FLAGS_load.empty()) {
     init_elf(FLAGS_load);
   }
 
@@ -71,8 +71,6 @@ void trickbox::read(const transactor::read_t& r, data_t& data) {
   cvm::log(cvm::HIGH, "TRICKBOX READ::::: DATA byte 0:{:#x} \n", (uint32_t)data[0]);
   cvm::log(cvm::HIGH, "TRICKBOX READ::::: DATA byte 1:{:#x} \n", (uint32_t)data[1]);
   cvm::log(cvm::HIGH, "TRICKBOX READ::::: DATA byte 2:{:#x} \n", (uint32_t)data[2]);
-
-  return;
 }
 
 void trickbox::write(const transactor::write_t& w) {

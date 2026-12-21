@@ -36,7 +36,6 @@ void interrupter::read_dev(uint64_t addr, size_t length, data_t& data) {
     else
       cvm::log(cvm::HIGH, "[Trickbox] IMSIC read - mnscratch index out of bounds: index={}\n", index);
   }
-  return;
 }
 
 void interrupter::checkUsage() {}

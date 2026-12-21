@@ -34,7 +34,15 @@ jobs:
           python3 scripts/plusarg_lint.py
           git ls-files '*.cpp' '*.cc' '*.h' '*.hpp' | xargs clang-format --Werror --dry-run --verbose
       - name: clang-tidy
-        run: bazel-7 build //test/sw_testbench/verilator:sw_2c_tb_verilator --config=bzlmod --config=clang-tidy $BAZEL_OPTS
+        run: >
+          bazel-7 build //src/... //scripts/... //test:all //test/sw_testbench:all
+          //test/sw_testbench/verilator:sw_2c_tb_verilator //test/transactors/...
+          //test/rv_tester_delay_resp_tb/... //test/rv_tester_fifo_tb/...
+          --config=bzlmod --config=clang-tidy $BAZEL_OPTS
+      - name: SystemVerilog lint
+        run: |
+          bazel-7 test //scripts/rvt_lint:rvt_lint_test --config=bzlmod --test_output=errors $BAZEL_OPTS
+          bazel-7 build //test/sw_testbench/verilator:sw_1c_lint //test/sw_testbench/verilator:sw_2c_lint //test/sw_testbench/verilator:sw_8c_lint //test/sw_testbench/verilator:sw_16c_lint --config=bzlmod $BAZEL_OPTS
 
   build-bazel6-top:
     runs-on: ubuntu-latest

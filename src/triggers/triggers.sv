@@ -18,28 +18,25 @@ module triggers
 
   import "DPI-C" function int unsigned get_random_in_range(int unsigned min, int unsigned max);
 
-  logic [TRIGGER_COUNT-1:0] hart_specific_event_trigger;
+  logic [int'(TRIGGER_COUNT)-1:0] hart_specific_event_trigger;
   logic [NHARTS-1:0] event_trigger_vlds;
   logic [NHARTS-1:0] event_trigger_vlds_latched;
   
-  genvar i;
-  generate
-    for (i = 0; i < TRIGGER_COUNT; i = i + 1) begin
-      assign hart_specific_event_trigger[i] = event_trigger_vec[NUM][i].valid;
-    end
-  endgenerate
+  for (genvar i = 0; i < int'(TRIGGER_COUNT); i++) begin : g_hart_trigger
+    assign hart_specific_event_trigger[i] = event_trigger_vec[NUM][i].valid;
+  end
 
   always_comb begin
-    for (int hart_num = 0; hart_num < NHARTS; hart_num++) begin
+    for (int unsigned hart_num = 0; hart_num < NHARTS; hart_num++) begin
       event_trigger_vlds[hart_num] = 1'b0;
       for (int trigger_num = 0; trigger_num < TRIGGER_COUNT; trigger_num++) begin
         event_trigger_vlds[hart_num] |= event_trigger_vec[hart_num][trigger_num].valid;
       end
     end
   end
-  parameter int unsigned location = cvm_topology_gen::get_location (cvm_topology_gen::mods.TOP.PLATFORM.TRIGGERS.ID, NUM);
+  localparam int unsigned LOCATION = cvm_topology_gen::get_location (cvm_topology_gen::mods.TOP.PLATFORM.TRIGGERS.ID, NUM);
 
-  `CVM_REGISTRY_SET_SCOPE(location)
+  `CVM_REGISTRY_SET_SCOPE(LOCATION)
 
   // -------------------------
   // SV->C++ Messages/Packets
@@ -54,10 +51,10 @@ module triggers
     tb_clocks <= tb_clocks + 1;
     reset_d1 <= reset;
     if (~reset & reset_d1) begin
-      interrupt_injection_count <= cvm_plusargs::get_int("interrupt_injection_count");
+      interrupt_injection_count <= unsigned'(cvm_plusargs::get_int("interrupt_injection_count"));
       interrupt_injection_initial_delay <= cvm_rand::get("interrupt_injection_initial_delay");
-      interrupt_injection_rand_delay_min <= cvm_plusargs::get_int("interrupt_injection_rand_delay_min");
-      interrupt_injection_rand_delay_max <= cvm_plusargs::get_int("interrupt_injection_rand_delay_max");
+      interrupt_injection_rand_delay_min <= unsigned'(cvm_plusargs::get_int("interrupt_injection_rand_delay_min"));
+      interrupt_injection_rand_delay_max <= unsigned'(cvm_plusargs::get_int("interrupt_injection_rand_delay_max"));
     end
   end
 
@@ -106,15 +103,13 @@ module triggers
   end
 
   // m_event_trigger_ticks
-  assign m_event_trigger_ticks[0].valid = trigger_interrupt & (location != cvm_topology::nil);
-  assign m_event_trigger_ticks[0].data.location = location;
+  assign m_event_trigger_ticks[0].valid = trigger_interrupt & (LOCATION != cvm_topology::nil);
+  assign m_event_trigger_ticks[0].data.location = LOCATION;
   // Use latched value when interrupt sequence is active, otherwise use current value
   assign m_event_trigger_ticks[0].data.per_core_evt_vector = {{(32 - NHARTS){1'b0}}, 
                                                               interrupt_sequence_active ? event_trigger_vlds_latched : event_trigger_vlds};
-  /* verilator lint_off WIDTHEXPAND */
-  assign m_event_trigger_ticks[0].data.event_trigger = hart_specific_event_trigger;
-  /* verilator lint_on WIDTHEXPAND */
-  assign m_event_trigger_delayed_ticks[0].valid = trigger_interrupt_delayed & (location != cvm_topology::nil);
-  assign m_event_trigger_delayed_ticks[0].data.location = location;
+  assign m_event_trigger_ticks[0].data.event_trigger = $bits(m_event_trigger_ticks[0].data.event_trigger)'(hart_specific_event_trigger);
+  assign m_event_trigger_delayed_ticks[0].valid = trigger_interrupt_delayed & (LOCATION != cvm_topology::nil);
+  assign m_event_trigger_delayed_ticks[0].data.location = LOCATION;
 
 endmodule

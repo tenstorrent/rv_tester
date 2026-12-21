@@ -15,5 +15,5 @@ private:
 public:
   heartbeat(const std::string& tag, uint64_t addr, size_t size, cvm::topology::loc_t loc) : device(tag, addr, size, loc), log_("heartbeat.log") {}
 
-  virtual void tick(std::uint64_t advance) override;
+  void tick(std::uint64_t advance) override;
 };

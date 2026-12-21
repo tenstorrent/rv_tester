@@ -17,7 +17,27 @@ Checks: >
   readability-redundant-smartptr-get,
   readability-simplify-boolean-expr,
   readability-container-size-empty,
+  cert-*,
+  cppcoreguidelines-slicing,
+  cppcoreguidelines-virtual-class-destructor,
+  misc-definitions-in-headers,
+  misc-new-delete-overloads,
+  misc-non-copyable-objects,
+  misc-throw-by-value-catch-by-reference,
+  misc-unconventional-assign-operator,
+  misc-uniqueptr-reset-release,
+  misc-unused-parameters,
+  readability-delete-null-pointer,
+  readability-misplaced-array-index,
   -clang-analyzer-*,
+  -cert-dcl37-c,
+  -cert-dcl51-cpp,
+  -cert-dcl59-cpp,
+  -cert-err33-c,
+  -cert-err58-cpp,
+  -cert-int09-c,
+  -performance-enum-size,
+  -performance-inefficient-string-concatenation,
   -clang-diagnostic-macro-redefined,
   -bugprone-easily-swappable-parameters,
   -bugprone-narrowing-conversions,
@@ -28,14 +48,7 @@ Checks: >
   -bugprone-exception-escape,
   -bugprone-unchecked-optional-access
 
-WarningsAsErrors: >
-  bugprone-terminating-continue,
-  bugprone-use-after-move,
-  bugprone-string-constructor,
-  bugprone-suspicious-memory-comparison,
-  bugprone-unused-raii,
-  bugprone-macro-repeated-side-effects,
-  modernize-use-override,
-  readability-misleading-indentation
+WarningsAsErrors: '*'
 
-HeaderFilterRegex: ''
+HeaderFilterRegex: '(^|/)(src|test|scripts)/'
+ExcludeHeaderFilterRegex: '(^|/)external/|_veri_lib_h/|/(rv_tester_transactions\.hpp|project_overrides\.h|remote_bitbang\.h|SimDTM|SimJTAG|sim_spike|pcg_[a-z0-9_]+\.hpp|parser\.hpp|svdpi\.h)'

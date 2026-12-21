@@ -4,6 +4,7 @@
 #pragma once
 
 #include <string>
+#include <utility>
 #include <vector>
 #include <functional>
 #include <fstream>
@@ -146,11 +147,11 @@ public:
   virtual void reset() {};
 
   device(std::string tag, uint64_t addr, size_t size, cvm::topology::loc_t loc)
-      : tag_(tag), addr_(addr), size_(size), loc_(loc) {};
+      : tag_(std::move(tag)), addr_(addr), size_(size), loc_(loc) {};
 
   template <typename W, typename R, typename V>
   device(std::string tag, uint64_t addr, size_t size, cvm::topology::loc_t loc, W write, R read, V* dev)
-      : tag_(tag), addr_(addr), size_(size), loc_(loc) {
+      : tag_(std::move(tag)), addr_(addr), size_(size), loc_(loc) {
     configure_ = [this, write, read, dev]() {
       spawn_write_thread(write, dev);
       spawn_read_thread(read, dev);

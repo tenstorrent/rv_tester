@@ -91,8 +91,6 @@ void io_coh_helper::read_dev(uint64_t addr, size_t length, data_t& data) {
     uint64_t backdoor_write_status = (uint64_t)write_in_flight;
     serializeInt(backdoor_write_status, length, data);
   }
-
-  return;
 }
 
 io_coh_helper::~io_coh_helper() {
@@ -114,7 +112,7 @@ void io_coh_helper::gen_data_strb(uint64_t addr, data_t& wdata, std::vector<bool
     strb.push_back(0x0);
   }
 
-  for (uint8_t i = 0; i < tx_size; i++) {
+  for (uint64_t i = 0; i < tx_size; i++) {
     if ((i + b_index) < 63) {
       wdata[i + b_index] = wdata_vec[i];
       strb[i + b_index] = 0x1;
@@ -201,7 +199,7 @@ cvm::messenger::task<void> io_coh_helper::blocking_write(uint64_t addr) {
   if (wresp.resp == axi::RESP_OKAY) {
     //Poke same data to whisper memory
     cvm::log(cvm::MEDIUM, "[io_coh_helper] Backdoor whisper poke addr{:#x} poke_data {:#x} \n", addr, data_vec[0]);
-    for (uint8_t i = 0; i < tx_size; ++i) {
+    for (uint64_t i = 0; i < tx_size; ++i) {
       // A cache poke skips memory when the line is resident; poke memory too
       for (bool cache : {true, false}) {
         if ((!cvm::registry::messenger.call<whisperClient<uint64_t>::whisperPokeMemRPC>(cvm::topology::get_from_hierarchy("TOP.PLATFORM.WHISPER_CLIENT", 0), hart, 0, 'm', addr + i, 1, data_vec[i], cache, false, valid) || !valid) && FLAGS_whisper_client_check) {
@@ -392,7 +390,7 @@ cvm::messenger::task<void> io_coh_helper::blocking_burst_thread() {
         if (wresp.resp == axi::RESP_OKAY) {
           //Poke same data to whisper memory
           cvm::log(cvm::MEDIUM, "[io_coh_helper] Backdoor whisper poke burst mode addr{:#x} poke_data {:#x} \n", txns_vec[i].addr, data_vec[0]);
-          for (uint8_t i = 0; i < tx_size; ++i) {
+          for (uint64_t i = 0; i < tx_size; ++i) {
             for (bool cache : {true, false}) {
               if ((!cvm::registry::messenger.call<whisperClient<uint64_t>::whisperPokeMemRPC>(cvm::topology::get_from_hierarchy("TOP.PLATFORM.WHISPER_CLIENT", 0), hart, 0, 'm', txns_vec[i].addr + i, 1, data_vec[i], cache, false, valid) || !valid) && FLAGS_whisper_client_check) {
                 cvm::log(cvm::ERROR, "Failed to poke whisper memory\n");
@@ -437,11 +435,7 @@ void io_coh_helper::write(uint64_t addr, size_t, const data_t& data,
     //tx_type_size = (uint8_t)t_data;
     axi_txns tx;
     tx.addr = tx_addr_burst;
-    if ((tx_type_size >> 8) > 0) {
-      tx.r0_w1 = true;
-    } else {
-      tx.r0_w1 = false;
-    }
+    tx.r0_w1 = (tx_type_size >> 8) > 0;
     tx.size = tx_type_size & 0x0f;
     tx.wdata_byte_vec = wdata_vec;
     txns_vec.push_back(tx);

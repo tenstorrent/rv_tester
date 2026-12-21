@@ -10,6 +10,7 @@
 #include "cvm/plusargs.hpp"
 #include "sysmod_plusargs.h"
 //include this file only in whisper_client.cpp
+// NOLINTBEGIN(misc-definitions-in-headers): single-inclusion implementation header.
 DEFINE_uint32(iss_select_num_rand, 0, "Number of Random addresses"); // "num_rand" and other "num_rand_XX" should be mutually exclusive
 DEFINE_uint32(iss_select_num_randpc, 0, "Number of Random PCs");
 DEFINE_uint32(iss_select_num_randload, 0, "Number of Random Load addresses");
@@ -19,6 +20,7 @@ DEFINE_uint32(iss_select_test_range, 200, "Number of steps to get data from");
 DEFINE_string(iss_select_bias_instr, "", "these instruction/opcodes will be picked with higher probability");
 DEFINE_string(iss_select_ignore, "", "types such as trap/pte will not be picked");
 DEFINE_string(iss_select_priv_mode, "", "(comma separated)select only from these privilege modes: M/S/U/VS/VU (no HS)");
+// NOLINTEND(misc-definitions-in-headers)
 
 template <typename URV>
 void whisperClient<URV>::collectRands(HartInfo& h) {
@@ -55,7 +57,7 @@ void whisperClient<URV>::collectRands(HartInfo& h) {
     h.steps++;
     h.remaining_steps--;
 
-    if (FLAGS_iss_select_priv_mode != "") {
+    if (!FLAGS_iss_select_priv_mode.empty()) {
       auto priv = hart->lastPrivMode();
       auto virt = hart->lastVirtMode();
       auto foo = int(priv) | (int(virt) << 2);
@@ -202,7 +204,7 @@ int whisperClient<URV>::processStandaloneInfo() {
       rands.insert(rands.end(), h.st.begin(), h.st.end());
     }
     cvm::rand::uniform_dist<int> rng1;
-    while (num && rands.size()) {
+    while (num && !rands.empty()) {
       int rand_idx = rng1() % rands.size();
       h.rand_addrs.push_back(rands[rand_idx]);
       cvm::log(cvm::MEDIUM, "[iss_select] Type: {}, IsFetch: {} VA: {:#x} PA: {:#x} Disasm:{}\n", rands[rand_idx].type, rands[rand_idx].is_fetch, rands[rand_idx].virt_addr, rands[rand_idx].phys_addr, rands[rand_idx].disasm);

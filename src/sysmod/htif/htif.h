@@ -15,7 +15,7 @@ class htif : public device {
 public:
   htif(const std::string& tag, uint64_t addr, cvm::topology::loc_t loc);
 
-  virtual ~htif();
+  ~htif() override;
 
   // Reads outside of device range are ignored. Reads with length
   // different than 8 are ignored.

@@ -96,7 +96,7 @@ svScope eam_rv_tester_scope = nullptr;
 std::uint64_t read_rv_tester_cycles() {
   if (eam_rv_tester_scope == nullptr)
     return 0;
-  const svScope prev = svSetScope(eam_rv_tester_scope);
+  svScope prev = svSetScope(eam_rv_tester_scope);
   const std::uint64_t now = rv_tester_get_clocks();
   if (prev != nullptr)
     svSetScope(prev);
@@ -164,7 +164,6 @@ void eam_register_scope() {
 
 void dpi_rv_tester_keeper_send_data(svBit data) {
   cvm::log(cvm::LOW, "[RVFI] keeper send data = {}\n", data);
-  return;
 }
 
 int rv_tester_perf_calc(int init, int reset_done, int terminate, std::uint64_t clocks) {
@@ -379,10 +378,6 @@ void rv_tester_streaming_dpi_shutdown() {
   if (!rv_tester_shutdown_registry(true)) {
     cvm::log(cvm::ERROR, "[streaming_dpi] failed to shutdown registry\n");
   }
-}
-
-void rv_tester_clock_monitor(const uint64_t clocks, const uint32_t clock_mode) {
-  cvm::log(cvm::MEDIUM, "[{}] [CLOCK_MONITOR]: clock_mode={}\n", clocks, clock_mode);
 }
 }
 

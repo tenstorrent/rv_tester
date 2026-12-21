@@ -4,6 +4,7 @@
 #include <iostream>
 #include <fstream>
 #include <iterator>
+#include <utility>
 #include <vector>
 #include <cstring>
 #include <cstdint>
@@ -21,7 +22,6 @@ void sysmod_mem::write(const transactor::write_t& w) {
       m_->write(addr + i, 1, &data[i]);
     }
   }
-  return;
 }
 
 void sysmod_mem::read(const transactor::read_t& r, data_t& data) {
@@ -29,7 +29,6 @@ void sysmod_mem::read(const transactor::read_t& r, data_t& data) {
   auto& length = r.length;
 
   m_->read(addr, length, data.data());
-  return;
 }
 
 void sysmod_mem::backdoor_write(uint64_t addr, size_t length, data_t& data, strb_t& strb) {
@@ -38,12 +37,10 @@ void sysmod_mem::backdoor_write(uint64_t addr, size_t length, data_t& data, strb
       m_->write(addr + i, 1, &data[i]);
     }
   }
-  return;
 }
 
 void sysmod_mem::backdoor_read(uint64_t addr, size_t length, data_t& data) {
   m_->read(addr, length, data.data());
-  return;
 }
 
 bool sysmod_mem::init_hex(const std::string& path) {
@@ -137,5 +134,5 @@ bool sysmod_mem::init_bin(const std::string& path, uint64_t offset) {
 }
 
 void sysmod_mem::uninitialized_read_data_cb(std::function<std::vector<std::uint8_t>(std::uint64_t, std::uint64_t)> cb) {
-  m_->uninitialized_read_data_cb(cb);
+  m_->uninitialized_read_data_cb(std::move(cb));
 }

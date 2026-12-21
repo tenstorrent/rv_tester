@@ -13,7 +13,7 @@ void rv_tester_cvm_terminate(char* msg) {
   std::string msg_str(msg);
 
   // Ignore assert if it matches +assert_ignore
-  if (FLAGS_assert_ignore != "") {
+  if (!FLAGS_assert_ignore.empty()) {
     std::stringstream ss(FLAGS_assert_ignore);
     std::regex pattern("error", std::regex_constants::icase);
     while (ss.good()) {

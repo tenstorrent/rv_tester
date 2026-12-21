@@ -1,0 +1,33 @@
+{
+  "default_severity": "error",
+  "suppress_paths": [
+    "external/",
+    "bazel-out/"
+  ],
+  "rules": {
+    "unused-package-parameter": {
+      "severity": "off"
+    },
+    "unused-package-typedef": {
+      "severity": "off"
+    },
+    "empty-output-connection": {
+      "severity": "off"
+    }
+  },
+  "waivers": [
+    {
+      "rule": "unassigned-variable",
+      "file": "test/sw_testbench/top.sv",
+      "macro": "RV_TESTER_VARS",
+      "reason": "RV_TESTER_VARS declares every rv_tester port; the software testbench has no DUT to drive or read most of them."
+    },
+    {
+      "rule": "unused-but-set-variable",
+      "file": "test/sw_testbench/top.sv",
+      "macro": "RV_TESTER_VARS",
+      "reason": "RV_TESTER_VARS declares every rv_tester port; the software testbench has no DUT to drive or read most of them."
+    }
+  ],
+  "intentionally_unused": "^_?unused"
+}

@@ -544,7 +544,7 @@ public:
         data[lane + b] = req.data[src + b];
         strb[lane + b] = req.strb[src + b];
       }
-      transactions_.emplace_back(axi::w_t{std::move(data), std::move(strb), i == 0});
+      transactions_.emplace_back(axi::w_t{data, strb, i == 0});
     }
     push_transactions();
     return true;

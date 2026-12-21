@@ -38,7 +38,6 @@ module top();
   qos_t             axi_mst_ar_qos;
   region_t          axi_mst_ar_region;
   user_t            axi_mst_ar_user;
-  atop_t            axi_mst_ar_atop;
 
   logic             axi_mst_aw_valid;
   id_t              axi_mst_aw_id;
