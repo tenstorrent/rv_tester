@@ -122,8 +122,10 @@ cvm::messenger::task<std::uint8_t> mmr_txn_router::read(const read_t& dr, data_t
 
   const bool hardware_read = is_hardware_axi_source(dr.source);
   axi::a_no_id_t ar = make_ar(addr, length, !hardware_read, axi_mst_data_bytes_);
-  if (hardware_read)
+  if (hardware_read) {
     ar.allow_decerr_resp = true;
+    ar.accept_clock = axi::take_device_accept(addr, false);
+  }
   {
     const transactor::axi_attr_t attr = pick_attr(false);
     ar.cache = axi::cache_mem_attr_t(attr.cache);
@@ -234,15 +236,18 @@ cvm::messenger::task<std::uint8_t> mmr_txn_router::write(const transactor::write
   // DECERR (chicken bit / unmapped), which the DUT turns into the async DERR
   // interrupt. Mirrors the read reroute path.
   const transactor::axi_attr_t attr = pick_attr(true);
+  // Taken before the split decision so a split write also consumes its axi_sw accept record (+axi_sw_mst_sync).
+  const uint64_t accept_clock = axi::take_device_accept(addr, true);
 
   const bool w_single_beat = length && ((length & (length - 1)) == 0) && length <= axi_mst_data_bytes_;
   const size_t w_beats = w_single_beat ? 1 : length;
   if (axi_mst_max_beats_ && w_beats > axi_mst_max_beats_)
-    co_return co_await write_split(w, attr);
+    co_return co_await write_split(w, attr, accept_clock);
 
   transactor::write_request_t req{addr, length, data, strb};
   req.allow_decerr_resp = true;
   req.attr = attr;
+  req.accept_clock = accept_clock;
 
   // Fault-sim only: upsize some rerouted writes to a >8B AXI size so the ring->SCB
   // aw.size[2] lane is exercised. The SC/SCB MMR slave rejects >8B (scb_mmr.sv:258)
@@ -275,7 +280,8 @@ cvm::messenger::task<std::uint8_t> mmr_txn_router::write(const transactor::write
 }
 
 cvm::messenger::task<std::uint8_t> mmr_txn_router::write_split(const transactor::write_t& w,
-                                                               const transactor::axi_attr_t& attr) {
+                                                               const transactor::axi_attr_t& attr,
+                                                               uint64_t accept_clock) {
   const size_t bus = axi_mst_data_bytes_;
   const uint64_t addr = w.addr;
   const uint64_t end = addr + w.length;
@@ -294,6 +300,7 @@ cvm::messenger::task<std::uint8_t> mmr_txn_router::write_split(const transactor:
     req.allow_decerr_resp = true;
     req.attr = attr;
     req.attr.is_manual_id = false;
+    req.accept_clock = accept_clock;  // every beat forwards the original access (+axi_sw_mst_sync)
 
     axi::id_t axi_id;
     if (!cvm::registry::messenger.call<axi_sw_mst_push_write_request_rpc>(axi_mst_loc_l, req, axi_id)) {

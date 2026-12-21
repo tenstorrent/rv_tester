@@ -5,11 +5,15 @@
 #include <string>
 #include <cinttypes>
 #include "safe_queue.h"
+#include <algorithm>
 #include <atomic>
+#include <deque>
 #include <iostream>
 #include <functional>
+#include <mutex>
 #include <optional>
 #include <unordered_map>
+#include <utility>
 #include "transactor.h"
 #include "bus_error_list.h"
 #include "cvm/bitmanip.hpp"
@@ -112,6 +116,8 @@ public:
     seqid_t seqid = seqid_t(0);
     bool is_manual_id = false;
     id_t manual_id = id_t(0);
+    // axi_sw slave accept clock of the device-window access this request forwards (0 = none); see +axi_sw_mst_sync.
+    uint64_t accept_clock = 0;
 
     a_no_id_t(const bool& w, const addr_t& addr, const sz_t& size) : w(w), addr(addr), size(size) {}
     a_no_id_t(const addr_t& addr, const sz_t& size) : addr(addr), size(size) {}
@@ -147,12 +153,13 @@ public:
     bool allow_decerr_resp = false;
     bool allow_slverr_resp = false;
     seqid_t seqid = seqid_t(0);
+    uint64_t accept_clock = 0;
 
     a_t(const bool& w, const id_t& id, const addr_t& addr, const len_t& len, const sz_t& size, const burst_t& burst, const bool& lock,
         const cache_mem_attr_t& cache, const prot_t& prot, const qos_t& qos, const region_t& region, const atop_t& atop, const user_t& user) : w(w), id(id), addr(addr), len(len), size(size), burst(burst), lock(lock), cache(cache), prot(prot), qos(qos), region(region), atop(atop), user(user) {}
     a_t(const bool& w, const addr_t& addr, const sz_t& size) : w(w), addr(addr), size(size) {}
     a_t(const a_no_id_t& a) : w(a.w), addr(a.addr), len(a.len), size(a.size), burst(a.burst), lock(a.lock),
-                              cache(a.cache), prot(a.prot), qos(a.qos), region(a.region), atop(a.atop), user(a.user), exp_err_rsp(a.exp_err_rsp), allow_decerr_resp(a.allow_decerr_resp), allow_slverr_resp(a.allow_slverr_resp), seqid(a.seqid) {}
+                              cache(a.cache), prot(a.prot), qos(a.qos), region(a.region), atop(a.atop), user(a.user), exp_err_rsp(a.exp_err_rsp), allow_decerr_resp(a.allow_decerr_resp), allow_slverr_resp(a.allow_slverr_resp), seqid(a.seqid), accept_clock(a.accept_clock) {}
     a_t() = default;
     a_t(a_t&&) = default;
     a_t& operator=(a_t&&) = default;
@@ -248,6 +255,9 @@ private:
   bool error_en_{true};
   // Held from AW dequeue through the matching B so one operator() consumes W beats in AW order.
   bool burst_active_{false};
+  // The transaction burst_active_ refers to (+axi_sw_sync: tells whether the host can finish it without the DUT).
+  addr_t active_addr_{0};
+  bool active_dev_attr_{false};
 
   // Device-attribute (MMR/IO) accesses route through sysmod devices and can
   // round-trip through the DUT, so their completion time is not bounded by
@@ -274,6 +284,97 @@ public:
   data_width_t data_width() const { return data_width_; }
   strobe_width_t strobe_width() const { return data_width() / 8; }
   int device_accesses_in_flight() const { return device_accesses_in_flight_.load(std::memory_order_relaxed); }
+
+  // +axi_sw_sync: read data the model has finished and axi_sw has not taken yet.
+  size_t r_q_size() { return r_q_.size(); }
+
+  // +axi_sw_sync (messenger thread only): a transaction is in the model (dequeued, its read/write not finished yet),
+  // and its address / whether it has a device AxCACHE attribute.
+  bool burst_active() const { return burst_active_; }
+  addr_t active_addr() const { return active_addr_; }
+  bool active_dev_attr() const { return active_dev_attr_; }
+
+  // Slave accept clocks of accesses in the +axi_sw_device_addr_lo/hi window, consumed by the device that forwards them
+  // (mmr_txn_router) so axi_sw_mst can tell a forwarded device-window access from its other requests
+  // (+axi_sw_mst_sync). axi_sw records each one inside the access's axi_sw_sync_req import, before it dispatches the
+  // access, so the record always exists when the forwarding device takes it. Records are keyed by (address,
+  // read/write) and consumed oldest first per key.
+  struct device_accept_t {
+    addr_t addr;
+    bool write;
+    uint64_t clock;
+  };
+
+  static void record_device_accept(addr_t addr, bool write, uint64_t clock) {
+    std::lock_guard<std::mutex> l(device_accept_mutex_);
+    if (device_accepts_.size() >= 1024)
+      device_accepts_.pop_front();
+    device_accepts_.push_back(device_accept_t{addr, write, clock});
+  }
+
+  // Returns the accept clock of the oldest recorded access to (addr, write) and removes only that record; 0 if none
+  // (access outside the device window, or not from an axi_sw slave).
+  static uint64_t take_device_accept(addr_t addr, bool write) {
+    std::lock_guard<std::mutex> l(device_accept_mutex_);
+    auto it = std::find_if(device_accepts_.begin(), device_accepts_.end(),
+                           [addr, write](const device_accept_t& e) { return e.addr == addr && e.write == write; });
+    if (it == device_accepts_.end())
+      return 0;
+    uint64_t clock = it->clock;
+    device_accepts_.erase(it);
+    return clock;
+  }
+
+private:
+  static inline std::mutex device_accept_mutex_;
+  static inline std::deque<device_accept_t> device_accepts_;
+
+public:
+  // +axi_sw_mst_sync: hooks between axi_sw (slave, +axi_sw_sync) and axi_sw_mst, kept here so that neither library
+  // depends on the other.
+  //   emu_held_: number of blocking imports (axi_sw_sync_req, axi_sw_mst_sync_rsp) currently holding the emulator.
+  //     While it is > 0 the DUT clock is stopped, so an export called from the messenger thread lands on a clock that
+  //     depends only on the DUT.
+  //   sync_hold_all(): messenger thread; every +axi_sw_sync slave stops handing read data to the callback thread, as
+  //     it does inside its own import, until its next quiescent poll.
+  //   sync_quiesce_all_: DPI thread; polls every +axi_sw_sync slave until it is quiescent (returns true on a timeout).
+  //     Set by axi_sw.cpp.
+  struct emu_hold_guard {
+    emu_hold_guard() { emu_held_.fetch_add(1); }
+    ~emu_hold_guard() { emu_held_.fetch_sub(1); }
+    emu_hold_guard(const emu_hold_guard&) = delete;
+    emu_hold_guard& operator=(const emu_hold_guard&) = delete;
+  };
+  static bool emu_held() { return emu_held_.load() > 0; }
+
+  static void register_sync_slave(cvm::topology::loc_t loc, std::function<void()> hold) {
+    std::lock_guard<std::mutex> l(sync_slaves_mutex_);
+    sync_slaves_.emplace_back(loc, std::move(hold));
+  }
+  static void unregister_sync_slave(cvm::topology::loc_t loc) {
+    std::lock_guard<std::mutex> l(sync_slaves_mutex_);
+    std::erase_if(sync_slaves_, [loc](const auto& e) { return e.first == loc; });
+  }
+  static std::vector<cvm::topology::loc_t> sync_slave_locs() {
+    std::lock_guard<std::mutex> l(sync_slaves_mutex_);
+    std::vector<cvm::topology::loc_t> v;
+    for (const auto& e : sync_slaves_)
+      v.push_back(e.first);
+    return v;
+  }
+  static void sync_hold_all() {
+    std::lock_guard<std::mutex> l(sync_slaves_mutex_);
+    for (const auto& e : sync_slaves_)
+      e.second();
+  }
+  static inline std::function<bool()> sync_quiesce_all_;
+
+private:
+  static inline std::atomic<int> emu_held_{0};
+  static inline std::mutex sync_slaves_mutex_;
+  static inline std::vector<std::pair<cvm::topology::loc_t, std::function<void()>>> sync_slaves_;
+
+public:
 
   cvm::messenger::task<void> a(const a_t&);
   cvm::messenger::task<void> w(w_t&&);

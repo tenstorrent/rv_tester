@@ -332,6 +332,8 @@ cvm::messenger::task<void> axi::operator()() {
     }
 
     burst_active_ = true;
+    active_addr_ = a.addr;
+    active_dev_attr_ = a.cache <= DEV_BUF;
     a_q_.dequeue();
 
     // Exclusive access monitor decision, taken once per transaction so that

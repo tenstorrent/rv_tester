@@ -83,9 +83,59 @@ struct axi_sw_defs {
     r_q_ptr_t r_ptr;
     bool* successful;
     std::atomic<bool>* done;
+    bool* device_exempt;  // set when a device access is still in flight (its data needs the DUT)
   };
 
   struct reorder_q_flush_t {};
+
+  // +axi_sw_sync: the RTL hands every accepted AW / W beat / AR of one clock to the host through one blocking import
+  // (axi_sw_sync_req, emulator stopped) instead of the streaming aws/ws/ars messages, and the import returns only when
+  // the host is quiescent: everything it can do without more DUT input is done and its read data is in the RTL queue.
+  // The RTL read queue is then a function of the DUT's own request sequence, not of host timing.
+  struct sync_stats_t {
+    std::atomic<std::uint64_t> calls{0};        // axi_sw_sync_req imports
+    std::atomic<std::uint64_t> polls{0};        // quiescence polls
+    std::atomic<std::uint64_t> timeouts{0};     // imports that returned non-quiescent after +axi_sw_sync_wait_us
+    std::atomic<std::uint64_t> ret_dut{0};      // returns with a transaction in the model that needs the DUT (device)
+    std::atomic<std::uint64_t> ret_fifo_full{0}; // returns with read data held back by a full RTL R queue
+    std::atomic<std::uint64_t> ret_mutex{0};    // returns because the callback thread was inside a push
+    std::atomic<std::int64_t> max_wait_ns{0};
+    std::atomic<std::int64_t> sum_wait_ns{0};
+    std::atomic<std::uint64_t> late_r{0};       // RTL reports (+axi_sw_late_r_report): read data missing at its deadline
+    std::atomic<std::uint64_t> late_r_dev_wait{0}; // of those, behind a device access still in flight at the deadline
+                                                   // (the deadline flush returned "device exempt")
+  };
+
+  struct sync_a_t {
+    std::uint32_t id;
+    std::uint64_t addr;
+    std::uint8_t len, size, burst, lock, cache, prot, qos, region, atop;
+    std::uint64_t user;
+  };
+
+  struct sync_req_t {
+    std::uint64_t clock;
+    r_q_ptr_t r_ptr;
+    bool aw_valid, w_valid, ar_valid;
+    sync_a_t aw, ar;
+    std::bitset<512> w_data;
+    std::uint64_t w_strb;
+    std::uint8_t w_last;
+    std::atomic<bool>* done;
+  };
+
+  struct sync_poll_t {
+    bool end;  // last poll of the import whatever the result (timeout)
+    bool* quiescent;
+    std::atomic<bool>* done;
+    sync_stats_t** stats_out;
+  };
+
+  struct late_r_t {
+    std::uint64_t clock;
+    std::uint64_t age;
+    std::uint8_t dev;  // 1: its deadline flush returned "device exempt" (a device access was still in flight on the host)
+  };
 };
 
 template <typename W, typename AW, typename AR, typename RQ, typename BQ>
@@ -186,6 +236,15 @@ private:
     co_return true;
   }
 
+  // The device window [+axi_sw_device_addr_lo, +axi_sw_device_addr_hi): accesses that a sysmod device forwards back into
+  // the DUT through axi_sw_mst. +axi_sw_device_addr2_lo/hi is an optional second window, used with the first.
+  static bool is_device_addr(uint64_t addr) {
+    if (FLAGS_axi_sw_device_addr_hi <= FLAGS_axi_sw_device_addr_lo)
+      return false;
+    return (addr >= FLAGS_axi_sw_device_addr_lo && addr < FLAGS_axi_sw_device_addr_hi) ||
+           (addr >= FLAGS_axi_sw_device_addr2_lo && addr < FLAGS_axi_sw_device_addr2_hi);
+  }
+
   cvm::messenger::task<void> process(const AW& aw) {
     cvm::log(cvm::FULL, "[axi_sw] aw: [id={}, addr={:#x}, size={}]\n", aw.id, aw.addr, aw.size);
     write_bytes_ = write_bytes_ + (1ull << aw.size);
@@ -239,6 +298,170 @@ private:
     }
     all_resp();
     co_return;
+  }
+
+  // ---- +axi_sw_sync ----
+  template <typename D>
+  static void sync_set_bits(D& d, const std::bitset<512>& s) {
+    if constexpr (std::is_integral_v<D>) {
+      d = static_cast<D>((s & std::bitset<512>(~0ull)).to_ullong());
+    } else {
+      for (std::size_t i = 0; i < d.size() && i < s.size(); ++i)
+        d[i] = s[i];
+    }
+  }
+
+  // The requests of one clock, in a fixed order (AW, W, AR), each started exactly as its streaming message would be
+  // (own task, resumed inline by fork). Runs on the messenger thread; the DPI thread waits on m.done and then polls.
+  void sync_req(const axi_sw_defs::sync_req_t& m) {
+    struct _t {
+      std::atomic<bool>& d;
+      _t(std::atomic<bool>& d) : d(d) {}
+      ~_t() {
+        d = true;
+        d.notify_one();
+      }
+    } _(*m.done);
+
+    // While the import holds the emulator, read data is pushed by the polls on this thread, not the callback thread.
+    sync_hold_ = true;
+    if (m.clock > r_dpi_fifo_.rptr_update_time_) {
+      r_dpi_fifo_.rptr_update_time_ = m.clock;
+      r_dpi_fifo_.rptr_ = m.r_ptr;
+    }
+    if (m.aw_valid) {
+      AW aw{};
+      aw.location = static_cast<decltype(aw.location)>(loc_);
+      aw.id = static_cast<decltype(aw.id)>(m.aw.id);
+      aw.addr = static_cast<decltype(aw.addr)>(m.aw.addr);
+      aw.len = static_cast<decltype(aw.len)>(m.aw.len);
+      aw.size = static_cast<decltype(aw.size)>(m.aw.size);
+      aw.burst = static_cast<decltype(aw.burst)>(m.aw.burst);
+      aw.lock = static_cast<decltype(aw.lock)>(m.aw.lock);
+      aw.cache = static_cast<decltype(aw.cache)>(m.aw.cache);
+      aw.prot = static_cast<decltype(aw.prot)>(m.aw.prot);
+      aw.qos = static_cast<decltype(aw.qos)>(m.aw.qos);
+      aw.region = static_cast<decltype(aw.region)>(m.aw.region);
+      aw.atop = static_cast<decltype(aw.atop)>(m.aw.atop);
+      aw.user = static_cast<decltype(aw.user)>(m.aw.user);
+      // The forwarding device (mmr_txn_router) takes this record when it serves the access (+axi_sw_mst_sync).
+      if (is_device_addr(m.aw.addr))
+        axi::record_device_accept(m.aw.addr, true, m.clock);
+      auto* task = +[](axi_sw* self, AW a) -> cvm::messenger::task<void> { co_return co_await self->process(a); };
+      cvm::registry::messenger.fork(task, this, std::move(aw));
+    }
+    if (m.w_valid) {
+      W w{};
+      w.location = static_cast<decltype(w.location)>(loc_);
+      sync_set_bits(w.data, m.w_data);
+      w.strb = static_cast<decltype(w.strb)>(m.w_strb);
+      w.last = static_cast<decltype(w.last)>(m.w_last);
+      auto* task = +[](axi_sw* self, W ww) -> cvm::messenger::task<void> { co_return co_await self->process(ww); };
+      cvm::registry::messenger.fork(task, this, std::move(w));
+    }
+    if (m.ar_valid) {
+      AR ar{};
+      ar.location = static_cast<decltype(ar.location)>(loc_);
+      ar.id = static_cast<decltype(ar.id)>(m.ar.id);
+      ar.addr = static_cast<decltype(ar.addr)>(m.ar.addr);
+      ar.len = static_cast<decltype(ar.len)>(m.ar.len);
+      ar.size = static_cast<decltype(ar.size)>(m.ar.size);
+      ar.burst = static_cast<decltype(ar.burst)>(m.ar.burst);
+      ar.lock = static_cast<decltype(ar.lock)>(m.ar.lock);
+      ar.cache = static_cast<decltype(ar.cache)>(m.ar.cache);
+      ar.prot = static_cast<decltype(ar.prot)>(m.ar.prot);
+      ar.qos = static_cast<decltype(ar.qos)>(m.ar.qos);
+      ar.region = static_cast<decltype(ar.region)>(m.ar.region);
+      ar.user = static_cast<decltype(ar.user)>(m.ar.user);
+      if (is_device_addr(m.ar.addr))
+        axi::record_device_accept(m.ar.addr, false, m.clock);
+      auto* task = +[](axi_sw* self, AR a) -> cvm::messenger::task<void> { co_return co_await self->process(a); };
+      cvm::registry::messenger.fork(task, this, std::move(ar));
+    }
+  }
+
+  // The transaction in the model cannot finish without the DUT running: an access forwarded back into the DUT
+  // (mmr_txn_router). With a device window configured that is an address in the window; other device-attribute
+  // accesses are served by the host and are waited for. Without a window, any device-attribute access.
+  bool sync_active_needs_dut() const {
+    if (FLAGS_axi_sw_device_addr_hi > FLAGS_axi_sw_device_addr_lo)
+      return is_device_addr(axi_->active_addr());
+    return axi_->active_dev_attr();
+  }
+
+  // One quiescence poll (messenger thread, emulator stopped in axi_sw_sync_req): move finished model data to r_q_,
+  // push everything queued to the RTL (waiting for a callback-thread push in progress), and report whether anything is
+  // left that the host can still finish on its own.
+  void process(const axi_sw_defs::sync_poll_t& m) {
+    struct _t {
+      std::atomic<bool>& d;
+      _t(std::atomic<bool>& d) : d(d) {}
+      ~_t() {
+        d = true;
+        d.notify_one();
+      }
+    } _(*m.done);
+
+    *m.stats_out = &sync_stats_;
+    sync_stats_.polls.fetch_add(1);
+    r_resp();
+    // Push from this thread, as the flush handler does. try_lock only: if the callback thread is inside a push (data
+    // that became ready outside a sync import, e.g. a device read), its export call may not complete while this
+    // import holds the emulator, so waiting for it here could never end. Stop waiting instead (counted).
+    bool mutex_busy = false;
+    {
+      std::unique_lock<std::mutex> l{r_dpi_mutex_, std::defer_lock};
+      if (l.try_lock()) {
+        cvm::registry::callbacks.call(loc_, [this] {
+          while (r_dpi()) {
+          }
+        });
+      } else {
+        mutex_busy = true;
+      }
+    }
+    const bool fifo_blocked = r_dpi_fifo_.full() && axi_->r_q_size() > 0;
+    const bool model_busy = axi_->burst_active();
+    const bool needs_dut = model_busy && sync_active_needs_dut();
+    const bool data_left = axi_->r_q_size() > 0 && !fifo_blocked;
+    *m.quiescent = mutex_busy || (!data_left && (!model_busy || needs_dut));
+    if (*m.quiescent) {
+      if (mutex_busy)
+        sync_stats_.ret_mutex.fetch_add(1);
+      else if (needs_dut)
+        sync_stats_.ret_dut.fetch_add(1);
+      if (fifo_blocked)
+        sync_stats_.ret_fifo_full.fetch_add(1);
+    }
+    if (*m.quiescent || m.end) {
+      // The import is about to return: from here on read data is pushed by the callback thread again (r_resp), and
+      // anything this poll could not push is handed to it now.
+      sync_hold_ = false;
+      bool queued;
+      {
+        std::lock_guard<std::mutex> l(r_q_mutex_);
+        queued = !r_q_.empty();
+      }
+      if (queued && !FLAGS_axi_sw_read_no_callbacks) {
+        cvm::registry::callbacks.push(
+            loc_,
+            [this]() {
+              std::lock_guard<std::mutex> l(r_dpi_mutex_);
+              while (r_dpi()) {
+              }
+            });
+      }
+    }
+  }
+
+  static constexpr std::uint64_t kLateRLogMax = 100;
+  void process(const axi_sw_defs::late_r_t& m) {
+    const std::uint64_t n = sync_stats_.late_r.fetch_add(1) + 1;
+    if (m.dev & 1)
+      sync_stats_.late_r_dev_wait.fetch_add(1);
+    if (n <= kLateRLogMax)
+      cvm::log(cvm::NONE, "[axi_sw_late_r] {} clock={} ar_clock={} age={} device_wait={}\n", name_, m.clock,
+               m.clock - m.age, m.age, +m.dev);
   }
 
   void process(const RQ& r_q_ptr) {
@@ -309,6 +532,7 @@ private:
       cvm::log(cvm::ERROR, "[axi_sw] no dpis sent in blocking read data update {} after {} failed attempts\n", r_q_ptr.clock, r_q_rptr_blocking_update_consecutive_spurious_calls_);
     }
     *r_q_ptr.successful = sent != 0 || device_access_pending;
+    *r_q_ptr.device_exempt = device_access_pending;
   }
 
   cvm::messenger::task<void> process(const axi_sw_defs::reorder_q_flush_t&) {
@@ -331,7 +555,7 @@ private:
         r_q_.emplace(std::move(result));
       }
 
-      if (!FLAGS_axi_sw_read_no_callbacks) {
+      if (!FLAGS_axi_sw_read_no_callbacks && !sync_hold_) {
         cvm::registry::callbacks.push(
             loc_,
             [this]() {
@@ -472,6 +696,9 @@ private:
 
   uint64_t pending_reads_ = 0;
 
+  axi_sw_defs::sync_stats_t sync_stats_;
+  bool sync_hold_ = false;  // messenger thread only: an axi_sw_sync_req import is holding the emulator
+
 public:
   axi_sw(cvm::topology::loc_t loc, unsigned id)
       : loc_(loc), id_(id), name_(_axi_sw::string_to_lower(cvm::topology::name(loc_)) + std::to_string(id)),
@@ -504,13 +731,37 @@ public:
 
     connect_task<W, AW, AR, axi_sw_defs::reorder_q_flush_t>();
 
-    connect<RQ, BQ, axi_sw_defs::r_q_ptr_blocking_update_t>();
+    connect<RQ, BQ, axi_sw_defs::r_q_ptr_blocking_update_t, axi_sw_defs::sync_poll_t, axi_sw_defs::late_r_t>();
+    cvm::registry::messenger.connect<axi_sw_defs::sync_req_t>(
+        loc_,
+        [this](const axi_sw_defs::sync_req_t& v) { this->sync_req(v); });
+    // +axi_sw_mst_sync: a master response import holds read data for the polls exactly as this port's own import does.
+    if (FLAGS_axi_sw_sync)
+      axi::register_sync_slave(loc_, [this] { sync_hold_ = true; });
   }
 
   ~axi_sw() {
+    axi::unregister_sync_slave(loc_);
 
     cvm::log(cvm::NONE, "INFO_PASS_METRIC:{{\"{}_read_bytes\": {}}}\n", name_, read_bytes_);
     cvm::log(cvm::NONE, "INFO_PASS_METRIC:{{\"{}_write_bytes\": {}}}\n", name_, write_bytes_);
+    if (FLAGS_axi_sw_sync) {
+      const auto& s = sync_stats_;
+      const uint64_t c = s.calls.load();
+      cvm::log(cvm::NONE, "INFO_PASS_METRIC:{{\"{}_sync_calls\": {}}}\n", name_, c);
+      cvm::log(cvm::NONE, "INFO_PASS_METRIC:{{\"{}_sync_polls\": {}}}\n", name_, s.polls.load());
+      cvm::log(cvm::NONE, "INFO_PASS_METRIC:{{\"{}_sync_timeouts\": {}}}\n", name_, s.timeouts.load());
+      cvm::log(cvm::NONE, "INFO_PASS_METRIC:{{\"{}_sync_ret_dut\": {}}}\n", name_, s.ret_dut.load());
+      cvm::log(cvm::NONE, "INFO_PASS_METRIC:{{\"{}_sync_ret_fifo_full\": {}}}\n", name_, s.ret_fifo_full.load());
+      cvm::log(cvm::NONE, "INFO_PASS_METRIC:{{\"{}_sync_ret_mutex\": {}}}\n", name_, s.ret_mutex.load());
+      cvm::log(cvm::NONE, "INFO_PASS_METRIC:{{\"{}_sync_mean_wait_us\": {:.1f}}}\n", name_,
+               c ? s.sum_wait_ns.load() / 1e3 / c : 0.0);
+      cvm::log(cvm::NONE, "INFO_PASS_METRIC:{{\"{}_sync_max_wait_us\": {:.1f}}}\n", name_, s.max_wait_ns.load() / 1e3);
+    }
+    if (FLAGS_axi_sw_late_r_report) {
+      cvm::log(cvm::NONE, "INFO_PASS_METRIC:{{\"{}_late_r\": {}}}\n", name_, sync_stats_.late_r.load());
+      cvm::log(cvm::NONE, "INFO_PASS_METRIC:{{\"{}_late_r_device_wait\": {}}}\n", name_, sync_stats_.late_r_dev_wait.load());
+    }
 
     if (axi_) {
       delete axi_;

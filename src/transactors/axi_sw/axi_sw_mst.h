@@ -3,6 +3,8 @@
 
 #pragma once
 #include <algorithm>
+#include <atomic>
+#include <bitset>
 #include <vector>
 #include <variant>
 #include <typeinfo>
@@ -29,6 +31,46 @@ void axi_sw_mst_w_64(const uint8_t* data, const uint8_t* strb, uint8_t last);
 } // namespace _axi_sw_mst
 
 struct axi_sw_mst_reset_t {};
+
+// +axi_sw_mst_sync: synchronous transport for accesses the DUT makes in the axi_sw device window
+// [+axi_sw_device_addr_lo, +axi_sw_device_addr_hi), which a sysmod device (mmr_txn_router) forwards back into the DUT
+// through this master. Two host-timed steps become DUT-timed:
+//   request:  the forwarded AR/AW/W is pushed to the RTL queue from the messenger thread while the import that
+//             delivered the DUT's access (axi_sw_sync_req), or the previous response (axi_sw_mst_sync_rsp), still
+//             holds the emulator, instead of being queued to the callback thread;
+//   response: the RTL passes every B / R beat to the host through the blocking import axi_sw_mst_sync_rsp instead of
+//             the streaming bs/rs messages; for a forwarded access the import returns only when every +axi_sw_sync
+//             slave is quiescent again, i.e. the read data the response unblocks is in the slave's RTL read queue.
+// Requests that do not forward a device-window access (accept clock 0) keep the callback-thread push, and their
+// responses are delivered through the import without waiting for the slaves.
+struct axi_sw_mst_sync_stats_t {
+  std::atomic<std::uint64_t> rsp_calls{0};      // axi_sw_mst_sync_rsp imports
+  std::atomic<std::uint64_t> rsp_forwarded{0};  // of those, for a forwarded access (slaves waited for)
+  std::atomic<std::uint64_t> rsp_timeouts{0};   // of those, a slave still busy after +axi_sw_sync_wait_us
+  std::atomic<std::int64_t> rsp_max_wait_ns{0};
+  std::atomic<std::int64_t> rsp_sum_wait_ns{0};
+  std::atomic<std::uint64_t> a_forwarded{0};    // AR/AW requests pushed that forward a device-window access
+  std::atomic<std::uint64_t> a_other{0};        // other AR/AW requests pushed
+  std::atomic<std::uint64_t> push_direct{0};    // RTL queue pushes made with the emulator held
+  std::atomic<std::uint64_t> push_fallback{0};  // forwarded pushes that had to go through the callback thread
+};
+
+struct axi_sw_mst_sync_rsp_t {
+  std::uint64_t clock;
+  bool b_valid;
+  std::uint32_t b_id;
+  std::uint8_t b_resp;
+  bool r_valid;
+  std::uint32_t r_id;
+  std::uint8_t r_resp;
+  std::uint8_t r_last;
+  std::bitset<512> r_data;
+  bool* forwarded;
+  std::atomic<bool>* done;
+  axi_sw_mst_sync_stats_t** stats_out;
+};
+
+inline std::atomic<int> axi_sw_mst_alive{0};
 
 template <typename B, typename R, typename ARQ, typename AWQ, typename WQ>
 class axi_sw_mst {
@@ -164,6 +206,106 @@ private:
   cvm::rand::uniform_dist<uint32_t> rng;
   bool locked_ = false;
 
+  // ---- +axi_sw_mst_sync ----
+  std::vector<bool> fwd_ids_;                 // id carries a request that forwards a device-window access
+  bool w_direct_ = false;                     // the W beats being pushed belong to an AW pushed with the emulator held
+  std::atomic<std::uint64_t> async_pending_{0};  // callback-thread pushes queued and not yet executed
+  axi_sw_mst_sync_stats_t sync_stats_;
+
+  // A forwarded request may be pushed straight to the RTL only while an import holds the emulator and no earlier
+  // push is still waiting on the callback thread (it would be overtaken in the RTL queue).
+  bool direct_ok(bool forwarded) {
+    if (!FLAGS_axi_sw_mst_sync || !forwarded)
+      return false;
+    if (axi::emu_held() && async_pending_.load() == 0)
+      return true;
+    sync_stats_.push_fallback.fetch_add(1);
+    return false;
+  }
+
+  template <typename F>
+  void emit(bool direct, F&& f) {
+    if (direct) {
+      sync_stats_.push_direct.fetch_add(1);
+      cvm::registry::callbacks.call(loc_, std::function<void()>(std::forward<F>(f)));
+    } else {
+      async_pending_.fetch_add(1);
+      cvm::registry::callbacks.push(
+          loc_,
+          std::function<void()>([this, g = std::function<void()>(std::forward<F>(f))]() {
+            g();
+            async_pending_.fetch_sub(1);
+          }));
+    }
+  }
+
+  template <typename D>
+  static void sync_set_bits(D& d, const std::bitset<512>& s) {
+    if constexpr (std::is_integral_v<D>) {
+      d = static_cast<D>((s & std::bitset<512>(~0ull)).to_ullong());
+    } else {
+      for (std::size_t i = 0; i < d.size() && i < s.size(); ++i)
+        d[i] = s[i];
+    }
+  }
+
+  // The B and/or R beat of one clock (messenger thread; the DPI thread waits on m.done with the emulator stopped).
+  // For a forwarded access the slaves are put on hold first, so the read data this response unblocks is pushed by
+  // the quiescence polls that follow, not by the callback thread.
+  void sync_rsp(const axi_sw_mst_sync_rsp_t& m) {
+    struct _t {
+      std::atomic<bool>& d;
+      _t(std::atomic<bool>& d) : d(d) {}
+      ~_t() {
+        d = true;
+        d.notify_one();
+      }
+    } _(*m.done);
+
+    *m.stats_out = &sync_stats_;
+    bool fwd = false;
+    if (m.b_valid && m.b_id < fwd_ids_.size())
+      fwd = fwd || fwd_ids_[m.b_id];
+    if (m.r_valid && m.r_last && m.r_id < fwd_ids_.size())
+      fwd = fwd || fwd_ids_[m.r_id];
+    fwd = fwd && bool(axi::sync_quiesce_all_);
+    if (fwd)
+      axi::sync_hold_all();
+    *m.forwarded = fwd;
+    if (m.b_valid) {
+      B b{};
+      b.id = static_cast<decltype(b.id)>(m.b_id);
+      b.resp = static_cast<decltype(b.resp)>(m.b_resp);
+      if (m.b_id < fwd_ids_.size())
+        fwd_ids_[m.b_id] = false;
+      process(b);
+    }
+    if (m.r_valid) {
+      R r{};
+      r.id = static_cast<decltype(r.id)>(m.r_id);
+      r.resp = static_cast<decltype(r.resp)>(m.r_resp);
+      r.last = static_cast<decltype(r.last)>(m.r_last);
+      sync_set_bits(r.data, m.r_data);
+      if (m.r_last && m.r_id < fwd_ids_.size())
+        fwd_ids_[m.r_id] = false;
+      process(r);
+    }
+  }
+
+  static constexpr std::uint64_t kOtherLogMax = 50;
+  void note_request(const axi::a_t& a) {
+    if (a.id < fwd_ids_.size())
+      fwd_ids_[a.id] = a.accept_clock != 0;
+    if (a.accept_clock != 0) {
+      sync_stats_.a_forwarded.fetch_add(1);
+    } else {
+      const std::uint64_t n = sync_stats_.a_other.fetch_add(1) + 1;
+      if (FLAGS_axi_sw_mst_sync && n <= kOtherLogMax)
+        cvm::log(cvm::NONE, "[axi_sw_mst_other] {}{} {} addr={:#x} id={} (not a forwarded device-window access)\n",
+                 name_, id_, a.w ? "aw" : "ar", a.addr, a.id);
+    }
+  }
+
 public:
   axi_sw_mst(cvm::topology::loc_t loc, unsigned id)
       : loc_(loc), id_(id),
@@ -198,6 +340,12 @@ public:
 
     connect<B, R, ARQ, AWQ, WQ>();
 
+    fwd_ids_.assign(size_t(1) << id_width_, false);
+    cvm::registry::messenger.connect<axi_sw_mst_sync_rsp_t>(
+        loc_,
+        [this](const axi_sw_mst_sync_rsp_t& v) { this->sync_rsp(v); });
+    axi_sw_mst_alive.fetch_add(1);
+
     connect<
         axi::a_t,
         axi::w_t>();
@@ -217,6 +365,21 @@ public:
   }
 
   ~axi_sw_mst() {
+    axi_sw_mst_alive.fetch_sub(1);
+    if (FLAGS_axi_sw_mst_sync) {
+      const auto& s = sync_stats_;
+      const uint64_t c = s.rsp_forwarded.load();
+      cvm::log(cvm::NONE, "INFO_PASS_METRIC:{{\"{}{}_sync_rsp_calls\": {}}}\n", name_, id_, s.rsp_calls.load());
+      cvm::log(cvm::NONE, "INFO_PASS_METRIC:{{\"{}{}_sync_rsp_forwarded\": {}}}\n", name_, id_, c);
+      cvm::log(cvm::NONE, "INFO_PASS_METRIC:{{\"{}{}_sync_rsp_timeouts\": {}}}\n", name_, id_, s.rsp_timeouts.load());
+      cvm::log(cvm::NONE, "INFO_PASS_METRIC:{{\"{}{}_sync_rsp_mean_wait_us\": {:.1f}}}\n", name_, id_,
+               c ? s.rsp_sum_wait_ns.load() / 1e3 / c : 0.0);
+      cvm::log(cvm::NONE, "INFO_PASS_METRIC:{{\"{}{}_sync_rsp_max_wait_us\": {:.1f}}}\n", name_, id_, s.rsp_max_wait_ns.load() / 1e3);
+      cvm::log(cvm::NONE, "INFO_PASS_METRIC:{{\"{}{}_sync_a_forwarded\": {}}}\n", name_, id_, s.a_forwarded.load());
+      cvm::log(cvm::NONE, "INFO_PASS_METRIC:{{\"{}{}_sync_a_other\": {}}}\n", name_, id_, s.a_other.load());
+      cvm::log(cvm::NONE, "INFO_PASS_METRIC:{{\"{}{}_sync_push_direct\": {}}}\n", name_, id_, s.push_direct.load());
+      cvm::log(cvm::NONE, "INFO_PASS_METRIC:{{\"{}{}_sync_push_fallback\": {}}}\n", name_, id_, s.push_fallback.load());
+    }
     cvm::log(cvm::NONE, "INFO_PASS_METRIC:{{\"{}{}_read_bytes\": {}}}\n", name_, id_, read_bytes_);
     cvm::log(cvm::NONE, "INFO_PASS_METRIC:{{\"{}{}_write_bytes\": {}}}\n", name_, id_, write_bytes_);
   }
@@ -308,6 +471,7 @@ public:
     allow_decerr_resp_ids_[a.id] = a.allow_decerr_resp;
     allow_slverr_resp_ids_[a.id] = a.allow_slverr_resp;
 
+    note_request(a);
     transactions_.emplace_back(a);
     push_transactions();
   }
@@ -360,6 +524,7 @@ public:
     allow_decerr_resp_ids_[a.id] = a.allow_decerr_resp;
     allow_slverr_resp_ids_[a.id] = a.allow_slverr_resp;
 
+    note_request(a);
     transactions_.emplace_back(a);
     push_transactions();
     return true;
@@ -386,9 +551,8 @@ public:
           cvm::log(cvm::FULL, "[axi_sw_mst] ar: [ar_q_wptr:{} ar_q_rptr:{} ar_q_max_:{}]\n", ar_q_wptr_, ar_q_rptr_, ar_q_max_);
           if (!q_full(ar_q_wptr_, ar_q_rptr_, ar_q_max_, ar_q_ptr_max_)) {
             ar_q_wptr_ = (ar_q_wptr_ + 1) % ar_q_ptr_max_;
-            cvm::registry::callbacks.push(
-                loc_,
-                [=]() { _axi_sw_mst::axi_sw_mst_ar(arg.id, arg.addr, arg.len, arg.size, arg.burst, arg.lock, arg.cache, arg.prot, arg.qos, arg.region, arg.user); });
+            emit(direct_ok(arg.accept_clock != 0),
+                 [=]() { _axi_sw_mst::axi_sw_mst_ar(arg.id, arg.addr, arg.len, arg.size, arg.burst, arg.lock, arg.cache, arg.prot, arg.qos, arg.region, arg.user); });
           } else {
             cvm::log(cvm::FULL, "[axi_sw_mst] skipping ar_req\n");
             return false;
@@ -399,9 +563,9 @@ public:
           cvm::log(cvm::FULL, "[axi_sw_mst] aw: [aw_q_wptr:{} aw_q_rptr:{} aw_q_max_:{}]\n", aw_q_wptr_, aw_q_rptr_, aw_q_max_);
           if (!q_full(aw_q_wptr_, aw_q_rptr_, aw_q_max_, aw_q_ptr_max_)) {
             aw_q_wptr_ = (aw_q_wptr_ + 1) % aw_q_ptr_max_;
-            cvm::registry::callbacks.push(
-                loc_,
-                [=]() { _axi_sw_mst::axi_sw_mst_aw(arg.id, arg.addr, arg.len, arg.size, arg.burst, arg.lock, arg.cache, arg.prot, arg.qos, arg.region, arg.atop.transaction, arg.user); });
+            w_direct_ = direct_ok(arg.accept_clock != 0);  // its W beats follow it the same way
+            emit(w_direct_,
+                 [=]() { _axi_sw_mst::axi_sw_mst_aw(arg.id, arg.addr, arg.len, arg.size, arg.burst, arg.lock, arg.cache, arg.prot, arg.qos, arg.region, arg.atop.transaction, arg.user); });
           } else {
             cvm::log(cvm::FULL, "[axi_sw_mst] skipping aw_req\n");
             return false;
@@ -422,9 +586,8 @@ public:
             return false;
           }
 
-          cvm::registry::callbacks.push(
-              loc_,
-              [=, this]() {
+          emit(w_direct_ && direct_ok(true),
+               [=, this]() {
                 std::vector<uint8_t> strb(((arg.strb.size() - 1) >> 3) + 1, 0);
                 for (size_t i = 0; i < arg.strb.size(); i++) {
                   size_t idx = i >> 3;
@@ -494,6 +657,7 @@ public:
     exp_err_rsp_ids_[a.id] = a.exp_err_rsp;
     allow_decerr_resp_ids_[a.id] = a.allow_decerr_resp;
     allow_slverr_resp_ids_[a.id] = a.allow_slverr_resp;
+    note_request(a);
     transactions_.emplace_back(a);
     push_transactions();
   }
@@ -520,10 +684,12 @@ public:
     // a.len stays single-beat so only the payload bytes are strobed.
     if (req.size_override)
       a.size = req.size_override;
+    a.accept_clock = req.accept_clock;
     id = a.id;
     exp_err_rsp_ids_[a.id] = a.exp_err_rsp;
     allow_decerr_resp_ids_[a.id] = a.allow_decerr_resp;
     allow_slverr_resp_ids_[a.id] = a.allow_slverr_resp;
+    note_request(a);
     transactions_.emplace_back(a);
 
     size_t pow2size = size_t(1) << a.size;
