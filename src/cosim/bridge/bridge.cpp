@@ -95,6 +95,10 @@ DEFINE_uint64(bridge_cvm_debug_cycle, 0, "Turn on CVM debug at clock=<n>");
 #define log \
   #error "Don't use cvm::log, use print() instead. This will cause errors to be reported to rvfi and stop further cosim checking."
 
+static uint64_t hart_bit(hart_id_t hart) {
+  return hart < 64 ? uint64_t{1} << hart : 0;
+}
+
 static std::vector<uint64_t> create_dword_vec(const std::bitset<256>& input) {
   // Calculate the number of 8-byte chunks needed for the 256-bit input
   size_t num_chunks = (256 + 63) / 64; // Round up division
@@ -1237,6 +1241,9 @@ void bridge::pre_step_nmi_check(hart_id_t hart, const rv_instr_t& d, whisper_sta
 
 void bridge::pre_step_interrupt_process(hart_id_t hart, const rv_instr_t& d) {
   ++retire_count_;
+  // Ahead of the age updates, as for a timer event received before this retire
+  defer_cross_hart_timer(hart, d);
+
   // Set mip ages for resynch cases
   if (prev_hw_mip_ != hw_mip_)
     hw_mip_age_ = 0;
@@ -3253,10 +3260,37 @@ void bridge::poke_time_csr(hart_id_t hart, uint64_t time, uint64_t time_csr, boo
   // Poke time csr to whisper
   // Check mip change and accordingly defer interrupt
   poke_resource(hart, time, 'c', time_.address, time_csr);
+  time_poked_by_other_hart_.fetch_or(~hart_bit(hart));
   peek_mip(hart, time, tmp_mip_latest_);
   check_mip_change(tmp_mip_prev_, tmp_mip_latest_);
   if (tmp_mip_prev_.to_ullong() != tmp_mip_latest_.to_ullong())
     check_and_defer_interrupt(hart, time, tmp_mip_latest_, intr_during_ucode);
+}
+
+// A time poke for another hart can raise a timer pending bit of this hart in Whisper
+// ahead of the DUT mip, with no event on this hart to defer it. A bit the DUT mip does
+// not show yet goes through the mip-change and deferral path of a local timer event.
+// The cause the DUT takes at this retire is left out: the DUT has it pending.
+void bridge::defer_cross_hart_timer(hart_id_t hart, const rv_instr_t& d) {
+  const uint64_t own_bit = hart_bit(hart);
+  if (!(time_poked_by_other_hart_.fetch_and(~own_bit) & own_bit))
+    return;
+
+  std::bitset<64> w_mip;
+  peek_mip(hart, d.cycle, w_mip);
+  const std::bitset<64> timer_bits((uint64_t{1} << STI) | (uint64_t{1} << VSTI));
+  std::bitset<64> raised = w_mip & timer_bits & ~dut_mip_;
+  const uint64_t dut_intr_bit = intr_mip_bit(d.icause, d.virt_mode);
+  if (d.intr && dut_intr_bit < 64)
+    raised.reset(dut_intr_bit);
+  if (raised.none())
+    return;
+
+  bridge_log(cvm::MEDIUM, "<{}> Timer pending {:#x} raised by a time poke for another hart, DUT mip {:#x}\n", d.cycle, raised.to_ullong(), dut_mip_.to_ullong());
+  tmp_mip_prev_ = w_mip & ~raised;
+  tmp_mip_latest_ = w_mip;
+  check_mip_change(tmp_mip_prev_, tmp_mip_latest_);
+  check_and_defer_interrupt(hart, d.cycle, tmp_mip_latest_);
 }
 
 void bridge::process_dut_mtip(hart_id_t hart, uint64_t cycle, bool mtip, bool intr_during_ucode) {

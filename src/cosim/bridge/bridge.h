@@ -7,6 +7,7 @@
 #include <chrono>
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <iomanip>
 #include <vector>
 #include <map>
@@ -225,6 +226,7 @@ private:
   void poke_mip(hart_id_t hart, uint64_t time, std::bitset<64> mip);
   void peek_mip(hart_id_t hart, uint64_t time, std::bitset<64>& mip);
   void poke_time_csr(hart_id_t hart, uint64_t time, uint64_t time_csr, bool intr_during_ucode = false);
+  void defer_cross_hart_timer(hart_id_t hart, const rv_instr_t& d);
   void peek_seip(hart_id_t hart, uint64_t time, bool& seip);
   void get_gp_reg(uint32_t reg, uint64_t& data);
   void get_fp_reg(uint32_t reg, uint64_t& data);
@@ -393,6 +395,10 @@ private:
   // mip_ also mirrors ISS-side external pending bits, so DUT-anchored checks read dut_mip_
   std::bitset<64> dut_mip_ = 0;
   std::bitset<64> last_step_mip_ = 0;
+  // Whisper holds one time value for all harts, so a time poke for one hart can raise
+  // a timer pending bit of another. One bit per hart, shared by all bridge instances:
+  // set for every other hart on a time poke, cleared by the hart ahead of its next step.
+  inline static std::atomic<uint64_t> time_poked_by_other_hart_{0};
   // Sticky OR of all mip bit toggles observed since the last pre-step
   std::bitset<64> mip_changed_since_last_step_ = 0;
   std::bitset<64> hw_mip_ = 0;
