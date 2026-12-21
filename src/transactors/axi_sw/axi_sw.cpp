@@ -82,7 +82,7 @@ std::uint8_t axi_sw_sync_req(cvm::topology::loc_t loc, std::uint64_t clock, axi_
                              std::uint8_t ar_prot, std::uint8_t ar_qos, std::uint8_t ar_region, std::uint64_t ar_user) {
   if (_axi_sw::axi_sw_destroyed)
     return 0;
-  axi::emu_hold_guard held;  // +axi_sw_mst_sync: forwarded requests pushed from here on land on a DUT-determined clock
+  axi::emu_hold_guard held; // +axi_sw_mst_sync: forwarded requests pushed from here on land on a DUT-determined clock
   const auto t0 = std::chrono::steady_clock::now();
   std::atomic<bool> done(false);
   axi_sw_defs::sync_req_t m{};

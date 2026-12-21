@@ -83,7 +83,7 @@ struct axi_sw_defs {
     r_q_ptr_t r_ptr;
     bool* successful;
     std::atomic<bool>* done;
-    bool* device_exempt;  // set when a device access is still in flight (its data needs the DUT)
+    bool* device_exempt; // set when a device access is still in flight (its data needs the DUT)
   };
 
   struct reorder_q_flush_t {};
@@ -93,15 +93,15 @@ struct axi_sw_defs {
   // the host is quiescent: everything it can do without more DUT input is done and its read data is in the RTL queue.
   // The RTL read queue is then a function of the DUT's own request sequence, not of host timing.
   struct sync_stats_t {
-    std::atomic<std::uint64_t> calls{0};        // axi_sw_sync_req imports
-    std::atomic<std::uint64_t> polls{0};        // quiescence polls
-    std::atomic<std::uint64_t> timeouts{0};     // imports that returned non-quiescent after +axi_sw_sync_wait_us
-    std::atomic<std::uint64_t> ret_dut{0};      // returns with a transaction in the model that needs the DUT (device)
+    std::atomic<std::uint64_t> calls{0};         // axi_sw_sync_req imports
+    std::atomic<std::uint64_t> polls{0};         // quiescence polls
+    std::atomic<std::uint64_t> timeouts{0};      // imports that returned non-quiescent after +axi_sw_sync_wait_us
+    std::atomic<std::uint64_t> ret_dut{0};       // returns with a transaction in the model that needs the DUT (device)
     std::atomic<std::uint64_t> ret_fifo_full{0}; // returns with read data held back by a full RTL R queue
-    std::atomic<std::uint64_t> ret_mutex{0};    // returns because the callback thread was inside a push
+    std::atomic<std::uint64_t> ret_mutex{0};     // returns because the callback thread was inside a push
     std::atomic<std::int64_t> max_wait_ns{0};
     std::atomic<std::int64_t> sum_wait_ns{0};
-    std::atomic<std::uint64_t> late_r{0};       // RTL reports (+axi_sw_late_r_report): read data missing at its deadline
+    std::atomic<std::uint64_t> late_r{0};          // RTL reports (+axi_sw_late_r_report): read data missing at its deadline
     std::atomic<std::uint64_t> late_r_dev_wait{0}; // of those, behind a device access still in flight at the deadline
                                                    // (the deadline flush returned "device exempt")
   };
@@ -125,7 +125,7 @@ struct axi_sw_defs {
   };
 
   struct sync_poll_t {
-    bool end;  // last poll of the import whatever the result (timeout)
+    bool end; // last poll of the import whatever the result (timeout)
     bool* quiescent;
     std::atomic<bool>* done;
     sync_stats_t** stats_out;
@@ -134,7 +134,7 @@ struct axi_sw_defs {
   struct late_r_t {
     std::uint64_t clock;
     std::uint64_t age;
-    std::uint8_t dev;  // 1: its deadline flush returned "device exempt" (a device access was still in flight on the host)
+    std::uint8_t dev; // 1: its deadline flush returned "device exempt" (a device access was still in flight on the host)
   };
 };
 
@@ -697,7 +697,7 @@ private:
   uint64_t pending_reads_ = 0;
 
   axi_sw_defs::sync_stats_t sync_stats_;
-  bool sync_hold_ = false;  // messenger thread only: an axi_sw_sync_req import is holding the emulator
+  bool sync_hold_ = false; // messenger thread only: an axi_sw_sync_req import is holding the emulator
 
 public:
   axi_sw(cvm::topology::loc_t loc, unsigned id)

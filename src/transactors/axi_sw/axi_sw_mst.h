@@ -44,15 +44,15 @@ struct axi_sw_mst_reset_t {};
 // Requests that do not forward a device-window access (accept clock 0) keep the callback-thread push, and their
 // responses are delivered through the import without waiting for the slaves.
 struct axi_sw_mst_sync_stats_t {
-  std::atomic<std::uint64_t> rsp_calls{0};      // axi_sw_mst_sync_rsp imports
-  std::atomic<std::uint64_t> rsp_forwarded{0};  // of those, for a forwarded access (slaves waited for)
-  std::atomic<std::uint64_t> rsp_timeouts{0};   // of those, a slave still busy after +axi_sw_sync_wait_us
+  std::atomic<std::uint64_t> rsp_calls{0};     // axi_sw_mst_sync_rsp imports
+  std::atomic<std::uint64_t> rsp_forwarded{0}; // of those, for a forwarded access (slaves waited for)
+  std::atomic<std::uint64_t> rsp_timeouts{0};  // of those, a slave still busy after +axi_sw_sync_wait_us
   std::atomic<std::int64_t> rsp_max_wait_ns{0};
   std::atomic<std::int64_t> rsp_sum_wait_ns{0};
-  std::atomic<std::uint64_t> a_forwarded{0};    // AR/AW requests pushed that forward a device-window access
-  std::atomic<std::uint64_t> a_other{0};        // other AR/AW requests pushed
-  std::atomic<std::uint64_t> push_direct{0};    // RTL queue pushes made with the emulator held
-  std::atomic<std::uint64_t> push_fallback{0};  // forwarded pushes that had to go through the callback thread
+  std::atomic<std::uint64_t> a_forwarded{0};   // AR/AW requests pushed that forward a device-window access
+  std::atomic<std::uint64_t> a_other{0};       // other AR/AW requests pushed
+  std::atomic<std::uint64_t> push_direct{0};   // RTL queue pushes made with the emulator held
+  std::atomic<std::uint64_t> push_fallback{0}; // forwarded pushes that had to go through the callback thread
 };
 
 struct axi_sw_mst_sync_rsp_t {
@@ -207,9 +207,9 @@ private:
   bool locked_ = false;
 
   // ---- +axi_sw_mst_sync ----
-  std::vector<bool> fwd_ids_;                 // id carries a request that forwards a device-window access
-  bool w_direct_ = false;                     // the W beats being pushed belong to an AW pushed with the emulator held
-  std::atomic<std::uint64_t> async_pending_{0};  // callback-thread pushes queued and not yet executed
+  std::vector<bool> fwd_ids_;                   // id carries a request that forwards a device-window access
+  bool w_direct_ = false;                       // the W beats being pushed belong to an AW pushed with the emulator held
+  std::atomic<std::uint64_t> async_pending_{0}; // callback-thread pushes queued and not yet executed
   axi_sw_mst_sync_stats_t sync_stats_;
 
   // A forwarded request may be pushed straight to the RTL only while an import holds the emulator and no earlier
@@ -563,7 +563,7 @@ public:
           cvm::log(cvm::FULL, "[axi_sw_mst] aw: [aw_q_wptr:{} aw_q_rptr:{} aw_q_max_:{}]\n", aw_q_wptr_, aw_q_rptr_, aw_q_max_);
           if (!q_full(aw_q_wptr_, aw_q_rptr_, aw_q_max_, aw_q_ptr_max_)) {
             aw_q_wptr_ = (aw_q_wptr_ + 1) % aw_q_ptr_max_;
-            w_direct_ = direct_ok(arg.accept_clock != 0);  // its W beats follow it the same way
+            w_direct_ = direct_ok(arg.accept_clock != 0); // its W beats follow it the same way
             emit(w_direct_,
                  [=]() { _axi_sw_mst::axi_sw_mst_aw(arg.id, arg.addr, arg.len, arg.size, arg.burst, arg.lock, arg.cache, arg.prot, arg.qos, arg.region, arg.atop.transaction, arg.user); });
           } else {
@@ -588,22 +588,22 @@ public:
 
           emit(w_direct_ && direct_ok(true),
                [=, this]() {
-                std::vector<uint8_t> strb(((arg.strb.size() - 1) >> 3) + 1, 0);
-                for (size_t i = 0; i < arg.strb.size(); i++) {
-                  size_t idx = i >> 3;
-                  strb[idx] |= arg.strb[i] << i % 8;
-                }
-                std::string d;
-                for (int i = 0; i < int(data_width_ / 8); i++)
-                  d += fmt::format("{:02x}", arg.data[i]);
-                cvm::log(cvm::FULL, "[axi_sw_mst] axi_sw_w_{}: data={}\n", data_width_ / 8, d);
-                if (data_width_ == 64)
-                  _axi_sw_mst::axi_sw_mst_w_8(arg.data.data(), strb.data(), arg.last);
-                else if (data_width_ == 512)
-                  _axi_sw_mst::axi_sw_mst_w_64(arg.data.data(), strb.data(), arg.last);
-                else
-                  cvm::log(cvm::ERROR, "[{}] unsupported data width {}\n", name_, data_width_);
-              });
+                 std::vector<uint8_t> strb(((arg.strb.size() - 1) >> 3) + 1, 0);
+                 for (size_t i = 0; i < arg.strb.size(); i++) {
+                   size_t idx = i >> 3;
+                   strb[idx] |= arg.strb[i] << i % 8;
+                 }
+                 std::string d;
+                 for (int i = 0; i < int(data_width_ / 8); i++)
+                   d += fmt::format("{:02x}", arg.data[i]);
+                 cvm::log(cvm::FULL, "[axi_sw_mst] axi_sw_w_{}: data={}\n", data_width_ / 8, d);
+                 if (data_width_ == 64)
+                   _axi_sw_mst::axi_sw_mst_w_8(arg.data.data(), strb.data(), arg.last);
+                 else if (data_width_ == 512)
+                   _axi_sw_mst::axi_sw_mst_w_64(arg.data.data(), strb.data(), arg.last);
+                 else
+                   cvm::log(cvm::ERROR, "[{}] unsupported data width {}\n", name_, data_width_);
+               });
         } else {
           cvm::log(cvm::FULL, "[axi_sw_mst] skipping wdata\n");
           return false;

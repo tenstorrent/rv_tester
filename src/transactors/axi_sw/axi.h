@@ -375,7 +375,6 @@ private:
   static inline std::vector<std::pair<cvm::topology::loc_t, std::function<void()>>> sync_slaves_;
 
 public:
-
   cvm::messenger::task<void> a(const a_t&);
   cvm::messenger::task<void> w(w_t&&);
   std::pair<bool, r_t> r(bool block = false);

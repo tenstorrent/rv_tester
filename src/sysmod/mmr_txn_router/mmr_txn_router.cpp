@@ -300,7 +300,7 @@ cvm::messenger::task<std::uint8_t> mmr_txn_router::write_split(const transactor:
     req.allow_decerr_resp = true;
     req.attr = attr;
     req.attr.is_manual_id = false;
-    req.accept_clock = accept_clock;  // every beat forwards the original access (+axi_sw_mst_sync)
+    req.accept_clock = accept_clock; // every beat forwards the original access (+axi_sw_mst_sync)
 
     axi::id_t axi_id;
     if (!cvm::registry::messenger.call<axi_sw_mst_push_write_request_rpc>(axi_mst_loc_l, req, axi_id)) {
