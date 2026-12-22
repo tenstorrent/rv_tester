@@ -917,16 +917,50 @@ end
       core_clocks <= '0;
     end
   end
-  assign m_interrupt_pends[0].valid = ~suppress_interrupts & interrupt_pend.valid & rvfi_enabled;
+  // Interrupt packets are edge-triggered, so mip/seip sets made while packets are suppressed
+  // (core in reset, or out of reset but not fetching) are replayed once suppression ends.
+  // No software runs while suppressed, so sets are taken per cycle and attributed to hardware;
+  // harness packets miss levels that reappear as its pipeline refills after reset.
+  // Levels under dut_reset are seeded, as a level held across a warm reset makes no edge.
+  // The replay waits out a coincident software-attributed packet to keep that packet's hw tag.
+  logic [63:0] suppressed_hw_mip_set;
+  logic suppressed_hw_seip_set;
+  logic [63:0] replay_mip_set;
+  logic replay_seip_set;
+  logic replay_interrupt_pend;
+  assign replay_mip_set = suppressed_hw_mip_set & interrupt_pend.mip;
+  assign replay_seip_set = suppressed_hw_seip_set & interrupt_pend.seip;
+  assign replay_interrupt_pend = rvfi_enabled & ~suppress_interrupts & ~dut_reset &
+                                 ((replay_mip_set != '0) | replay_seip_set) &
+                                 ~(interrupt_pend.valid & ~interrupt_pend.hw);
+  // reset also covers reset_window, which spans the no-fetch window, so only dut_reset
+  // initializes this state.
+  always @(posedge clk) begin
+    if (replay_interrupt_pend) begin
+      suppressed_hw_mip_set <= '0;
+      suppressed_hw_seip_set <= 1'b0;
+    end else if (dut_reset) begin
+      suppressed_hw_mip_set <= interrupt_pend.mip;
+      suppressed_hw_seip_set <= interrupt_pend.seip;
+    end else if (suppress_interrupts) begin
+      suppressed_hw_mip_set <= (suppressed_hw_mip_set | (interrupt_pend.mip & ~mip_d1)) & interrupt_pend.mip;
+      suppressed_hw_seip_set <= (suppressed_hw_seip_set | (interrupt_pend.seip & ~seip_d1)) & interrupt_pend.seip;
+    end else begin
+      suppressed_hw_mip_set <= suppressed_hw_mip_set & interrupt_pend.mip;
+      suppressed_hw_seip_set <= suppressed_hw_seip_set & interrupt_pend.seip;
+    end
+  end
+
+  assign m_interrupt_pends[0].valid = ((~suppress_interrupts & interrupt_pend.valid) | replay_interrupt_pend) & rvfi_enabled;
   assign m_interrupt_pends[0].data.location = location;
   assign m_interrupt_pends[0].data.cycle = clocks;
   assign m_interrupt_pends[0].data.core_cycle = core_clocks;
-  assign m_interrupt_pends[0].data.hw = interrupt_pend.hw;
+  assign m_interrupt_pends[0].data.hw = interrupt_pend.hw | replay_interrupt_pend;
   assign m_interrupt_pends[0].data.mip = interrupt_pend.mip;
-  assign m_interrupt_pends[0].data.mip_set = interrupt_pend.mip & ~mip_d1;
+  assign m_interrupt_pends[0].data.mip_set = (interrupt_pend.mip & ~mip_d1) | (replay_interrupt_pend ? replay_mip_set : '0);
   assign m_interrupt_pends[0].data.mip_clr = ~interrupt_pend.mip & mip_d1;
   assign m_interrupt_pends[0].data.seip = interrupt_pend.seip;
-  assign m_interrupt_pends[0].data.seip_set = interrupt_pend.seip & ~seip_d1;
+  assign m_interrupt_pends[0].data.seip_set = (interrupt_pend.seip & ~seip_d1) | (replay_interrupt_pend & replay_seip_set);
   assign m_interrupt_pends[0].data.seip_clr = ~interrupt_pend.seip & seip_d1;
   assign m_interrupt_pends[0].data.buserr_bit = interrupt_pend.buserr_bit;
   assign m_interrupt_pends[0].data.intr_during_ucode = intr_during_ucode;
