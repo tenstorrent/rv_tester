@@ -66,7 +66,7 @@ A write to `mtime` is broadcast to each hart's CTIME register through the sysmod
 
 | Flag | Default | Meaning |
 |------|---------|---------|
-| `aclint_ctime_addr`, `aclint_ctime_hart_stride` | 0 | Hart 0 CTIME address and the step to the next hart's; address 0 disables the broadcast |
+| `aclint_ctime_addr`, `aclint_ctime_hart_stride` | 0 | Hart 0 CTIME address and the step to the next hart's; the broadcast covers harts 0 to `num_harts` - 1; address 0 disables it |
 | `aclint_time_cfg_csr_addr` | 0 | Hart CSR that selects the mode and the tick increment; 0 keeps the single-write broadcast and the default increment |
 | `aclint_time_cfg_csr_reset` | 0 | Reset value of that CSR |
 | `aclint_time_cfg_single_step_bit` | 0 | Bit of that CSR: set writes `mtime` to CTIME, clear selects the two-phase sync |

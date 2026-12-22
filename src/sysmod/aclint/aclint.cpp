@@ -17,7 +17,7 @@ DEFINE_uint64(aclint_num_mtimecmp, 0, "Number of mtimecmp registers to be modell
 DEFINE_uint64(aclint_shared_mtimecmp_offset, UINT64_MAX, "Offset from device base of one more mtimecmp register that is not tied to a hart; storage only (default: none)");
 DEFINE_string(aclint_mmr_json_path, "", "JSON list of project-defined ACLINT MMRs modelled as plain storage");
 DEFINE_uint64(aclint_ctime_addr, 0, "Hart 0 CTIME MMR address written on an mtime write (0 disables the broadcast)");
-DEFINE_uint64(aclint_ctime_hart_stride, 0, "Address step between consecutive harts' CTIME MMRs; a broadcast writes every hart (0: hart 0 only)");
+DEFINE_uint64(aclint_ctime_hart_stride, 0, "Address step between consecutive harts' CTIME MMRs; a broadcast writes every enabled hart (0: hart 0 only)");
 
 DEFINE_uint64(aclint_local_sync_latency, 0, "Two-phase sync latency Y in mtime units: CTIME is written with mtime+Y");
 DEFINE_uint64(aclint_timer_update_latency, 0, "Two-phase timer update latency Z in mtime units: the commit strobe fires at mtime+Y-Z");
@@ -73,7 +73,7 @@ uint64_t json_u64(const nlohmann::json& el, const char* key, uint64_t dflt) {
 aclint::aclint(const std::string& tag, uint64_t addr, uint64_t size, unsigned hartCount,
                cvm::topology::loc_t loc,
                cvm::topology::loc_t axiMstLoc, uint64_t ctimeAddr)
-    : device(tag, addr, size, loc, &aclint::write, &aclint::read, this), hartCount_(hartCount),
+    : device(tag, addr, size, loc, &aclint::write, &aclint::read, this), hartCount_(hartCount), broadcastHarts_(hartCount),
       numHartCmp_(FLAGS_aclint_num_mtimecmp != 0 ? unsigned(FLAGS_aclint_num_mtimecmp) : hartCount),
       sharedCmp_(FLAGS_aclint_shared_mtimecmp_offset != UINT64_MAX), soft_(hartCount),
       timeCompare_(numHartCmp_ + (sharedCmp_ ? 1 : 0), MTIMECMP_RESET), svLoc_(cvm::topology::get_from_type("ACLINT", 0)),
@@ -278,7 +278,7 @@ void aclint::startSync(uint64_t x) {
   if (ctimeAddr_ == 0)
     return; // Time broadcast not configured for this instance.
   // A CTIME write is not replicated downstream: each hart takes its own write.
-  const unsigned harts = FLAGS_aclint_ctime_hart_stride != 0 ? hartCount_ : 1;
+  const unsigned harts = FLAGS_aclint_ctime_hart_stride != 0 ? broadcastHarts_ : 1;
 
   if (!localSync_) {
     // The harts load CTIME on the write itself, no commit strobe.

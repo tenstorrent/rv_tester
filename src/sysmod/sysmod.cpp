@@ -634,6 +634,8 @@ void sysmod::compose() {
         // CTIME MMR target of the mtime broadcast (AXI master write on an
         // mtime write), from --aclint_ctime_addr.
         auto timer = std::make_unique<aclint>(tag, base, size, nharts, loc_, masters[FLAGS_sysmod_mmr_mst_idx], FLAGS_aclint_ctime_addr);
+        // A CTIME address past the enabled harts has no hart behind it.
+        timer->setBroadcastHarts(FLAGS_num_harts);
         // The model follows the hart CSR that selects its sync mode and tick:
         // csrw arrives on m_rvfi, hardware updates on m_csri.
         if (FLAGS_aclint_time_cfg_csr_addr != 0) {

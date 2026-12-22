@@ -55,6 +55,9 @@ public:
   // +aclint_time_cfg_csr_addr changes the sync mode or the tick increment.
   void trackCsrWrite(unsigned hart, uint64_t addr, uint64_t mask, uint64_t data);
 
+  // Number of harts, from hart 0, that take the CTIME write of a broadcast.
+  void setBroadcastHarts(unsigned harts) { broadcastHarts_ = harts < hartCount_ ? harts : hartCount_; }
+
   // Copy n bytes from the given integer, x, to the data iterator
   // following little endian convention. If n is larger than the size
   // of x, then copy zero bytes after copying the bytes of x.
@@ -98,6 +101,7 @@ protected:
 
 private:
   unsigned hartCount_ = 1;
+  unsigned broadcastHarts_ = 1; // Harts 0..n-1 take the CTIME write.
   unsigned numHartCmp_ = 1; // per-hart compare registers, populated or not
   bool sharedCmp_ = false;  // one more mtimecmp register, not tied to a hart: storage only
 
