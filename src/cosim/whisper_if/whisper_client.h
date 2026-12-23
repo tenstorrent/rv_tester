@@ -61,7 +61,7 @@ public:
     int num_free_steps = 0;
     int remaining_steps = 5000;
     bool done = false;
-    bool in_trap = false;
+    unsigned trap_depth = 0;
     bool trap_seen = false;
     uint64_t mhartid = 0;
     std::vector<iss_select_s> ld;
@@ -124,6 +124,8 @@ public:
   int whisperStandalone();
   int processStandaloneInfo();
   void collectRands(HartInfo&);
+  void loadIssSelectExcludes();
+  bool issSelectExcluded(uint64_t virt_addr, uint64_t phys_addr) const;
   bool whisperStep(int hart, uint64_t time, uint64_t instrTag, uint64_t& pc, uint32_t& instruction, unsigned& changeCount, std::string& disasm, uint32_t& privMode, uint32_t& fpFlags, bool& hasTrap, bool& hasStop, bool& isLoad, bool& isCancelled, bool& valid);
   bool whisperSimpleStep(int hart, uint64_t& pc, uint32_t& instruction, unsigned& changeCount);
   bool whisperChange(int hart, uint32_t& resource, uint64_t& addr, uint64_t& value, bool& valid);
@@ -190,6 +192,7 @@ private:
   cvm::topology::loc_t loc_;
   uint32_t ncores_ = 0;
   std::unordered_map<uint32_t, HartInfo> rand_addrs_map_;
+  std::vector<std::pair<uint64_t, uint64_t>> iss_select_exclude_;
   uint64_t secure_region_start_ = 0, secure_region_end_ = 0;
   std::vector<uint64_t> dummy;
 
