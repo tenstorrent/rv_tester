@@ -14,6 +14,13 @@ DEFINE_uint32(axi_sw_reorder_window, 0, "If reorder window > 1, will randomly at
 DEFINE_uint32(axi_sw_reorder_timeout, 100, "If reorder window > 1, will attempt to flush transaction every N cycles while window is not drained (prevent stalls).");
 
 DEFINE_bool(axi_sw_fast_write_response, false, "If fast write response, SV will immediately return write response without going through DPI.");
+DEFINE_uint64(axi_sw_device_addr_lo, 0, "Inclusive lower address of the device window. Accesses in [axi_sw_device_addr_lo, axi_sw_device_addr_hi) are served by sysmod devices that forward them back into the DUT through axi_sw_mst: +axi_sw_sync does not wait for them, and +axi_sw_mst_sync makes their forwarded request and response synchronous. Hex with a 0x prefix, e.g. 0x42000000.");
+DEFINE_uint64(axi_sw_device_addr_hi, 0, "Exclusive upper address of the device window (see +axi_sw_device_addr_lo). Hex with a 0x prefix.");
+DEFINE_bool(axi_sw_sync, false, "Synchronous request transport (requires +axi_sw_read_latency_fixed). The RTL passes every accepted AW, W beat and AR to the host through one blocking import per clock (axi_sw_sync_req, emulator stopped) instead of the streaming aws/ws/ars messages, in accept order, and the import returns only when the host is quiescent: every request it can serve without the DUT is served and its read data is in the RTL read queue. Read data then reaches the RTL at a clock that depends only on the DUT's own requests. Accesses that need the DUT (forwarded device accesses) are not waited for.");
+DEFINE_uint64(axi_sw_device_addr2_lo, 0, "Inclusive lower address of an optional second device window, for forwarded address ranges that are not contiguous with the first (see +axi_sw_device_addr_lo). Hex with a 0x prefix.");
+DEFINE_uint64(axi_sw_device_addr2_hi, 0, "Exclusive upper address of the second device window. Hex with a 0x prefix.");
+DEFINE_uint32(axi_sw_sync_wait_us, 20000, "With +axi_sw_sync: longest time one axi_sw_sync_req import waits for the host to become quiescent; on timeout it returns anyway and counts <port>_sync_timeouts.");
+DEFINE_bool(axi_sw_late_r_report, false, "Debug/check, no behaviour change: the RTL reports each read whose data is not in the RTL read queue at its +axi_sw_read_latency_fixed deadline ([axi_sw_late_r] lines for the first 100, counts <port>_late_r and, of those, <port>_late_r_device_wait for reads behind a device access still in flight).");
 
 DEFINE_uint32(axi_sw_lfsr_seed_aw_rdy, 0, "LFSR seed for aw ready toggling.");
 DEFINE_uint32(axi_sw_lfsr_mask_aw_rdy, 0, "LFSR mask for aw ready toggling. When the LFSR value AND-ed with the mask is 0, we toggle ready high.");
@@ -47,14 +54,101 @@ std::uint8_t axi_sw_reset_ptrs(cvm::topology::loc_t loc) {
   return 0;
 }
 
+// Returns 0 = no data sent, 1 = data sent, 2 = a device access is still in flight (exempt).
 std::uint8_t axi_sw_flush(cvm::topology::loc_t loc, std::uint64_t clock, axi_sw_defs::r_q_ptr_t ptr) {
   if (_axi_sw::axi_sw_destroyed)
     return true;
   bool successful = false;
+  bool device_exempt = false;
   std::atomic<bool> done(false);
-  cvm::registry::messenger.signal_async<axi_sw_defs::r_q_ptr_blocking_update_t>(loc, axi_sw_defs::r_q_ptr_blocking_update_t{clock, ptr, &successful, &done}, cvm::messenger::highest_priority);
+  cvm::registry::messenger.signal_async<axi_sw_defs::r_q_ptr_blocking_update_t>(loc, axi_sw_defs::r_q_ptr_blocking_update_t{clock, ptr, &successful, &done, &device_exempt}, cvm::messenger::highest_priority);
   done.wait(false);
-  return successful;
+  return successful ? (device_exempt ? 2 : 1) : 0;
+}
+
+// +axi_sw_sync: the AW / W beat / AR accepted in one clock (each optional). Called by the RTL with the emulator
+// stopped; returns when the host is quiescent (see axi_sw_defs::sync_req_t), or after +axi_sw_sync_wait_us.
+// W data is passed as 8 x 64-bit words, least significant first. Returns 1 quiescent, 2 timed out, 0 no transactor.
+std::uint8_t axi_sw_sync_req(cvm::topology::loc_t loc, std::uint64_t clock, axi_sw_defs::r_q_ptr_t rptr,
+                             std::uint8_t aw_valid, std::uint32_t aw_id, std::uint64_t aw_addr, std::uint8_t aw_len,
+                             std::uint8_t aw_size, std::uint8_t aw_burst, std::uint8_t aw_lock, std::uint8_t aw_cache,
+                             std::uint8_t aw_prot, std::uint8_t aw_qos, std::uint8_t aw_region, std::uint8_t aw_atop,
+                             std::uint64_t aw_user,
+                             std::uint8_t w_valid, std::uint64_t w_d0, std::uint64_t w_d1, std::uint64_t w_d2,
+                             std::uint64_t w_d3, std::uint64_t w_d4, std::uint64_t w_d5, std::uint64_t w_d6,
+                             std::uint64_t w_d7, std::uint64_t w_strb, std::uint8_t w_last,
+                             std::uint8_t ar_valid, std::uint32_t ar_id, std::uint64_t ar_addr, std::uint8_t ar_len,
+                             std::uint8_t ar_size, std::uint8_t ar_burst, std::uint8_t ar_lock, std::uint8_t ar_cache,
+                             std::uint8_t ar_prot, std::uint8_t ar_qos, std::uint8_t ar_region, std::uint64_t ar_user) {
+  if (_axi_sw::axi_sw_destroyed)
+    return 0;
+  axi::emu_hold_guard held; // +axi_sw_mst_sync: forwarded requests pushed from here on land on a DUT-determined clock
+  const auto t0 = std::chrono::steady_clock::now();
+  std::atomic<bool> done(false);
+  axi_sw_defs::sync_req_t m{};
+  m.clock = clock;
+  m.r_ptr = rptr;
+  m.aw_valid = aw_valid != 0;
+  m.w_valid = w_valid != 0;
+  m.ar_valid = ar_valid != 0;
+  m.aw = {aw_id, aw_addr, aw_len, aw_size, aw_burst, aw_lock, aw_cache, aw_prot, aw_qos, aw_region, aw_atop, aw_user};
+  m.ar = {ar_id, ar_addr, ar_len, ar_size, ar_burst, ar_lock, ar_cache, ar_prot, ar_qos, ar_region, 0, ar_user};
+  if (m.w_valid) {
+    const std::uint64_t words[8] = {w_d0, w_d1, w_d2, w_d3, w_d4, w_d5, w_d6, w_d7};
+    for (int i = 7; i >= 0; --i) {
+      m.w_data <<= 64;
+      m.w_data |= std::bitset<512>(words[i]);
+    }
+  }
+  m.w_strb = w_strb;
+  m.w_last = w_last;
+  m.done = &done;
+  cvm::registry::messenger.signal_async<axi_sw_defs::sync_req_t>(loc, m, cvm::messenger::highest_priority);
+  done.wait(false);
+
+  // The requests are in the host's in-order queue. Keep the emulator stopped until the host is quiescent; the poll
+  // runs on the messenger thread, so the requests progress between polls.
+  const auto limit = t0 + std::chrono::microseconds(FLAGS_axi_sw_sync_wait_us);
+  bool quiescent = false;
+  bool timed_out = false;
+  axi_sw_defs::sync_stats_t* stats = nullptr;
+  axi_sw_defs::sync_poll_t p{};
+  p.quiescent = &quiescent;
+  p.done = &done;
+  p.stats_out = &stats;
+  while (true) {
+    // Past the limit this is the last poll (end): the handler then releases the hold whatever it finds.
+    p.end = std::chrono::steady_clock::now() >= limit;
+    done.store(false);
+    cvm::registry::messenger.signal_async<axi_sw_defs::sync_poll_t>(loc, p, cvm::messenger::highest_priority);
+    done.wait(false);
+    if (quiescent)
+      break;
+    if (p.end) {
+      timed_out = true;
+      break;
+    }
+    std::this_thread::yield();
+  }
+  if (stats != nullptr) {
+    const std::int64_t ns =
+        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
+    stats->calls.fetch_add(1);
+    if (timed_out)
+      stats->timeouts.fetch_add(1);
+    stats->sum_wait_ns.fetch_add(ns);
+    std::int64_t mx = stats->max_wait_ns.load();
+    while (ns > mx && !stats->max_wait_ns.compare_exchange_weak(mx, ns)) {
+    }
+  }
+  return timed_out ? 2 : 1;
+}
+
+// +axi_sw_late_r_report: read data missing from the RTL read queue at its fixed-latency deadline (report only).
+void axi_sw_late_r(cvm::topology::loc_t loc, std::uint64_t clock, std::uint64_t age, std::uint8_t dev) {
+  if (_axi_sw::axi_sw_destroyed)
+    return;
+  cvm::registry::messenger.signal<axi_sw_defs::late_r_t>(loc, axi_sw_defs::late_r_t{clock, age, dev});
 }
 
 void axi_sw_reorder_flush(cvm::topology::loc_t loc) {
@@ -62,3 +156,43 @@ void axi_sw_reorder_flush(cvm::topology::loc_t loc) {
   return;
 }
 }
+
+// +axi_sw_mst_sync: called by axi_sw_mst_sync_rsp (DPI thread, emulator stopped) after it delivered a forwarded
+// access's response. Polls every +axi_sw_sync slave until it is quiescent, as axi_sw_sync_req does for its own port,
+// so the read data that response unblocks is in the RTL read queue, and the next forwarded request is in the master's
+// queue, before the import returns. Returns true if a slave was still busy after +axi_sw_sync_wait_us.
+static bool axi_sw_sync_quiesce_all() {
+  if (_axi_sw::axi_sw_destroyed)
+    return false;
+  const auto limit = std::chrono::steady_clock::now() + std::chrono::microseconds(FLAGS_axi_sw_sync_wait_us);
+  bool timed_out = false;
+  for (const auto loc : axi::sync_slave_locs()) {
+    std::atomic<bool> done(false);
+    bool quiescent = false;
+    axi_sw_defs::sync_stats_t* stats = nullptr;
+    axi_sw_defs::sync_poll_t p{};
+    p.quiescent = &quiescent;
+    p.done = &done;
+    p.stats_out = &stats;
+    while (true) {
+      p.end = std::chrono::steady_clock::now() >= limit;
+      done.store(false);
+      cvm::registry::messenger.signal_async<axi_sw_defs::sync_poll_t>(loc, p, cvm::messenger::highest_priority);
+      done.wait(false);
+      if (quiescent)
+        break;
+      if (p.end) {
+        timed_out = true;
+        break;
+      }
+      std::this_thread::yield();
+    }
+  }
+  return timed_out;
+}
+
+namespace {
+struct axi_sw_sync_quiesce_reg {
+  axi_sw_sync_quiesce_reg() { axi::sync_quiesce_all_ = &axi_sw_sync_quiesce_all; }
+} axi_sw_sync_quiesce_reg_inst;
+} // namespace

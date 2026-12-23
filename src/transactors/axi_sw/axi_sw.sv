@@ -357,6 +357,53 @@ module axi_sw #(
     end
   end
 
+  // +axi_sw_sync: synchronous request transport. Every AW / W beat / AR accepted in a clock goes to the host through
+  // one blocking import (emulator stopped) instead of the streaming aws/ws/ars messages below, in accept order; the
+  // import returns once the host has served everything it can without the DUT and pushed the read data into the R
+  // queue. One import per clock carries all three channels, so their order on the host is fixed (AW, W, AR).
+  import "DPI-C" function byte unsigned axi_sw_sync_req(
+    int unsigned location, longint unsigned clock, int unsigned rptr,
+    byte unsigned aw_valid, int unsigned aw_id, longint unsigned aw_addr, byte unsigned aw_len, byte unsigned aw_size,
+    byte unsigned aw_burst, byte unsigned aw_lock, byte unsigned aw_cache, byte unsigned aw_prot, byte unsigned aw_qos,
+    byte unsigned aw_region, byte unsigned aw_atop, longint unsigned aw_user,
+    byte unsigned w_valid, longint unsigned w_d0, longint unsigned w_d1, longint unsigned w_d2, longint unsigned w_d3,
+    longint unsigned w_d4, longint unsigned w_d5, longint unsigned w_d6, longint unsigned w_d7,
+    longint unsigned w_strb, byte unsigned w_last,
+    byte unsigned ar_valid, int unsigned ar_id, longint unsigned ar_addr, byte unsigned ar_len, byte unsigned ar_size,
+    byte unsigned ar_burst, byte unsigned ar_lock, byte unsigned ar_cache, byte unsigned ar_prot, byte unsigned ar_qos,
+    byte unsigned ar_region, longint unsigned ar_user
+  );
+
+  bit sync_req = '0;
+  bit late_r_report = '0;
+  logic sync_aw_acc, sync_w_acc, sync_ar_acc, sync_call_now;
+  assign sync_aw_acc   = axi_mst_aw_valid && axi_slv_aw_ready;
+  assign sync_w_acc    = axi_mst_w_valid && axi_slv_w_ready;
+  assign sync_ar_acc   = axi_mst_ar_valid && axi_slv_ar_ready;
+  assign sync_call_now = reset_n && sync_req && (LOCATION != cvm_topology::nil) && (sync_aw_acc || sync_w_acc || sync_ar_acc);
+
+  logic [511:0] sync_w_data;
+  assign sync_w_data = 512'(axi_mst_w_data);
+
+  always @(posedge clk) begin
+    if (sync_call_now) begin
+      automatic byte unsigned sync_rc;
+      sync_rc = axi_sw_sync_req(
+        LOCATION, clocks, 32'(r_queue_rptr),
+        8'(sync_aw_acc), 32'(axi_mst_aw_id), 64'(axi_mst_aw_addr), 8'(axi_mst_aw_len), 8'(axi_mst_aw_size),
+        8'(axi_mst_aw_burst), 8'(axi_mst_aw_lock), 8'(axi_mst_aw_cache), 8'(axi_mst_aw_prot), 8'(axi_mst_aw_qos),
+        8'(axi_mst_aw_region), 8'(axi_mst_aw_atop), 64'(axi_mst_aw_user),
+        8'(sync_w_acc), sync_w_data[63:0], sync_w_data[127:64], sync_w_data[191:128], sync_w_data[255:192],
+        sync_w_data[319:256], sync_w_data[383:320], sync_w_data[447:384], sync_w_data[511:448],
+        64'(axi_mst_w_strb), 8'(axi_mst_w_last),
+        8'(sync_ar_acc), 32'(axi_mst_ar_id), 64'(axi_mst_ar_addr), 8'(axi_mst_ar_len), 8'(axi_mst_ar_size),
+        8'(axi_mst_ar_burst), 8'(axi_mst_ar_lock), 8'(axi_mst_ar_cache), 8'(axi_mst_ar_prot), 8'(axi_mst_ar_qos),
+        8'(axi_mst_ar_region), 64'(axi_mst_ar_user));
+      if (sync_rc == 8'd2)
+        $display("Warning: [axi_sw %s] +axi_sw_sync host not quiescent within +axi_sw_sync_wait_us (clock %0d); read delivery may be host-timed", tag, clocks);
+    end
+  end
+
   always @(posedge clk) begin
     aws[0].valid      <= '0;
     ars[0].valid      <= '0;
@@ -379,7 +426,7 @@ module axi_sw #(
       end
     end
 
-    if (reset_n) begin
+    if (reset_n && !sync_req) begin
       if (axi_mst_w_valid && axi_slv_w_ready) begin
         ws[0].valid          <= '1 & (LOCATION != cvm_topology::nil);
         ws[0].data.location  <= LOCATION;
@@ -436,6 +483,8 @@ module axi_sw #(
   always @(posedge clk) begin
     if (sys_reset) begin
       /* verilator lint_off BLKSEQ */
+      sync_req                       = cvm_plusargs::get_bool("axi_sw_sync") != 0;
+      late_r_report                  = cvm_plusargs::get_bool("axi_sw_late_r_report") != 0;
       axi_sw_read_latency_max        = cvm_plusargs::get_int("axi_sw_read_latency_max");
       axi_sw_read_latency_fixed      = cvm_plusargs::get_int("axi_sw_read_latency_fixed");
       read_latency_timeout_threshold = cvm_plusargs::get_int("axi_sw_read_latency_timeout_threshold");
@@ -447,6 +496,9 @@ module axi_sw #(
       read_latency_fixed = axi_sw_read_latency_fixed != 0;
       /* verilator lint_on BLKSEQ */
       if (read_latency >= (32'(1)) << CW) $error("Error: +axi_sw_read_latency_max/+axi_sw_read_latency_fixed (%0d) overflows counter width (%0d)", read_latency, CW);
+      if (sync_req && (USER_WIDTH > 64 || DATA_WIDTH > 512 || ID_WIDTH > 32 || ADDR_WIDTH > 64))
+        $error("Error: [axi_sw %s] +axi_sw_sync needs USER_WIDTH <= 64, DATA_WIDTH <= 512, ID_WIDTH <= 32, ADDR_WIDTH <= 64", tag);
+      if (sync_req && !read_latency_fixed) $error("Error: +axi_sw_sync requires +axi_sw_read_latency_fixed");
       if (read_latency != 0 && read_latency_timeout_threshold > read_latency) $error("Error: +axi_flush_threshold (%0d) > +axi_sw_read_latency_max/+axi_sw_read_latency_fixed (%0d)", read_latency_timeout_threshold, read_latency);
     end
   end
@@ -500,12 +552,56 @@ module axi_sw #(
     int unsigned rptr
   );
 
+  logic missing_flush_cond;
+  // With +axi_sw_sync the flush is only a backstop (read data normally arrives inside the sync import of its AR), so
+  // it flushes only while some outstanding AR still lacks queued read data, and not in a clock that already makes a
+  // sync import. Without +axi_sw_sync the flush condition is unchanged (any outstanding AR).
+  // Data pushed by the export inside a sync import shows in axi_sw_r_size only some clocks after the import, while its
+  // AR is counted in ar_history_size at once, so right after a sync import the size compare reports missing data that
+  // is already on its way (measured: 22M such flushes with nothing to push in a 52-test gcc run, none of them late).
+  // In sync mode the flush therefore waits SYNC_SETTLE_CLOCKS clocks after the last sync import; the deadline margin
+  // (+axi_sw_read_latency_timeout_threshold) must be larger than that.
+  localparam int unsigned SYNC_SETTLE_CLOCKS = 4;
+  logic [3:0] sync_since;  // clocks since the last sync import, saturating
+  logic       sync_settling;
+  always_ff @(posedge clk) begin
+    if (!reset_n)                 sync_since <= '1;
+    else if (sync_call_now)       sync_since <= '0;
+    else if (sync_since != '1)    sync_since <= sync_since + 4'd1;
+  end
+  assign sync_settling = sync_req && (sync_call_now || sync_since < 4'(SYNC_SETTLE_CLOCKS));
+  assign missing_flush_cond = sync_req ? (axi_sw_r_size < ar_history_size && !sync_settling) : 1'b1;
+
+  // +axi_sw_late_r_report (report only): the oldest outstanding read has reached its fixed latency and its data is not
+  // in the R queue. Reported once per read. dev = 1 when the flush made for this read returned "device exempt", i.e.
+  // the host still had a device access in flight ahead of it; such a read legitimately waits for the DUT and is
+  // counted separately on the host (<port>_late_r_device_wait).
+  import "DPI-C" function void axi_sw_late_r(int unsigned location, longint unsigned clock, longint unsigned age,
+                                             byte unsigned dev);
+  logic late_r_flagged, late_r_wait_seen;
+  logic flush_dev_exempt;  // the flush import of the previous clock returned 2
+  logic [CW-1:0] late_r_age;
+  assign late_r_age = CW'(clocks) - ar_history_q;
+  always @(posedge clk) begin
+    if (!reset_n || ar_history_empty || (axi_slv_r_valid && axi_mst_r_ready && axi_slv_r_last)) begin
+      late_r_flagged   <= '0;
+      late_r_wait_seen <= '0;
+    end else begin
+      if (flush_dev_exempt) late_r_wait_seen <= '1;
+      if (late_r_report && read_latency_fixed && !late_r_flagged && r_queue_empty && late_r_age >= CW'(read_latency)) begin
+        late_r_flagged <= '1;
+        axi_sw_late_r(LOCATION, clocks, 64'(late_r_age), {7'd0, late_r_wait_seen || flush_dev_exempt});
+      end
+    end
+  end
+
   logic flushed;
   logic flushing;
   logic [$bits(axi_sw_r_wptr)-1:0] axi_sw_r_wptr_prev;
 
   always_ff @(posedge clk) begin
     flushing <= '0;
+    flush_dev_exempt <= '0;
 
     if (!reset_n) begin
       flushed <= '0;
@@ -513,7 +609,7 @@ module axi_sw #(
       if (axi_sw_r_wptr_prev != axi_sw_r_wptr) begin
         flushed <= '0;
       end
-    end else if (!ar_history_empty && read_latency != 0) begin
+    end else if (!ar_history_empty && missing_flush_cond && read_latency != 0 && !sync_call_now) begin
       if (!r_queue_full) begin
         automatic logic fifo_near_critical    = ($bits(ar_history_size)'(AR_HISTORY_Q_MAX) - ar_history_size) <= $bits(ar_history_size)'(read_latency_fifo_threshold);
         automatic logic timeout_near_critical = CW'(clocks) - ar_history_q >= CW'(read_latency - read_latency_timeout_threshold);
@@ -527,6 +623,7 @@ module axi_sw #(
             $error("Error: couldn't maintain requested axi read latency");
           end
           flushing <= '1;
+          flush_dev_exempt <= success == 8'd2;
           flushed <= success != '0;
           axi_sw_r_wptr_prev <= axi_sw_r_wptr;
         end
@@ -720,6 +817,38 @@ module axi_sw_mst #(
     end
   end
 
+  // +axi_sw_mst_grid=P (0 = off): host-pushed AR/AW requests are presented only from a grid slot (every P clocks,
+  // counted from sys_reset) until accepted, so a request the host pushes before the next slot reaches the DUT on
+  // the same cycle in every run regardless of host speed. W is held until its AW has been accepted.
+  int unsigned mst_grid = '0;
+  // +axi_sw_mst_sync: every B / R beat goes to the host through the blocking import axi_sw_mst_sync_rsp instead of the
+  // streaming bs/rs messages (see axi_sw_mst.h).
+  bit          mst_sync = '0;
+  always @(posedge clk) begin
+    if (sys_reset) begin
+      /* verilator lint_off BLKSEQ */
+      mst_grid = cvm_plusargs::get_uint("axi_sw_mst_grid");
+      mst_sync = cvm_plusargs::get_bool("axi_sw_mst_sync") != 0;
+      /* verilator lint_on BLKSEQ */
+      if (mst_sync && (DATA_WIDTH > 512 || ID_WIDTH > 32))
+        $error("Error: [axi_sw_mst %s] +axi_sw_mst_sync needs DATA_WIDTH <= 512 and ID_WIDTH <= 32", tag);
+    end
+  end
+
+  int unsigned grid_cnt;
+  logic grid_slot;
+  always_ff @(posedge clk) begin
+    if (sys_reset || grid_slot) begin
+      grid_cnt <= (mst_grid > 1) ? mst_grid - 1 : '0;
+    end else begin
+      grid_cnt <= grid_cnt - 1;
+    end
+  end
+  assign grid_slot = (grid_cnt == '0);
+
+  logic ar_launched, aw_launched;
+  logic [7:0] w_credits;
+
   logic ar_queue_rptr_incremented, ar_queue_empty, ar_queue_full;
   logic [$clog2(AR_Q_MAX+1)-1:0] ar_queue_rptr;
   ar_t ar;
@@ -734,7 +863,7 @@ module axi_sw_mst #(
   export "DPI-C" function axi_sw_mst_ar;
 
   always_comb begin
-    axi_mst_ar_valid = reset_n ? !ar_queue_empty : '0;
+    axi_mst_ar_valid = reset_n ? (!ar_queue_empty && (mst_grid == 0 || ar_launched)) : '0;
 
     axi_mst_ar_id    = 'X;
     axi_mst_ar_addr  = 'X;
@@ -777,7 +906,7 @@ module axi_sw_mst #(
   export "DPI-C" function axi_sw_mst_aw;
 
   always_comb begin
-    axi_mst_aw_valid = reset_n ? !aw_queue_empty : '0;
+    axi_mst_aw_valid = reset_n ? (!aw_queue_empty && (mst_grid == 0 || aw_launched)) : '0;
 
     axi_mst_aw_id    = 'X;
     axi_mst_aw_addr  = 'X;
@@ -843,7 +972,7 @@ module axi_sw_mst #(
   `undef AXI_SW_MST_W
 
   always_comb begin
-    axi_mst_w_valid = reset_n ? !w_queue_empty : '0;
+    axi_mst_w_valid = reset_n ? (!w_queue_empty && (mst_grid == 0 || w_credits != '0)) : '0;
 
     axi_mst_w_data  = 'X;
     axi_mst_w_strb  = 'X;
@@ -853,6 +982,21 @@ module axi_sw_mst #(
       axi_mst_w_data  = w.data;
       axi_mst_w_strb  = w.strb;
       axi_mst_w_last  = w.last;
+    end
+  end
+
+  always_ff @(posedge clk) begin
+    if (!reset_n) begin
+      ar_launched <= '0;
+      aw_launched <= '0;
+      w_credits   <= '0;
+    end else begin
+      if (axi_mst_ar_valid && axi_slv_ar_ready)                     ar_launched <= '0;
+      else if ((mst_grid == 0 || grid_slot) && !ar_queue_empty)    ar_launched <= '1;
+      if (axi_mst_aw_valid && axi_slv_aw_ready)                     aw_launched <= '0;
+      else if ((mst_grid == 0 || grid_slot) && !aw_queue_empty)    aw_launched <= '1;
+      w_credits <= w_credits + 8'(axi_mst_aw_valid && axi_slv_aw_ready)
+                             - 8'(axi_mst_w_valid && axi_slv_w_ready && axi_mst_w_last);
     end
   end
 
@@ -947,6 +1091,36 @@ module axi_sw_mst #(
   //assign axi_mst_r_ready = rrdy_state;
   assign axi_mst_r_ready = axi_sw_rsp_toggle_en ? ((axi_sw_rsp_toggle_start < clocks) ? rrdy_state : 1'b1) : 1'b1;
 
+  import "DPI-C" function byte unsigned axi_sw_mst_sync_rsp(
+    int unsigned location, longint unsigned clock,
+    byte unsigned b_valid, int unsigned b_id, byte unsigned b_resp,
+    byte unsigned r_valid, int unsigned r_id, byte unsigned r_resp, byte unsigned r_last,
+    longint unsigned r_d0, longint unsigned r_d1, longint unsigned r_d2, longint unsigned r_d3,
+    longint unsigned r_d4, longint unsigned r_d5, longint unsigned r_d6, longint unsigned r_d7
+  );
+
+  logic mst_b_hs, mst_r_hs, mst_sync_call_now;
+  assign mst_b_hs          = axi_slv_b_valid && axi_mst_b_ready;
+  assign mst_r_hs          = axi_slv_r_valid && axi_mst_r_ready;
+  assign mst_sync_call_now = reset_n && mst_sync && (LOCATION != cvm_topology::nil) && (mst_b_hs || mst_r_hs);
+
+  logic [511:0] mst_sync_r_data;
+  assign mst_sync_r_data = 512'(axi_slv_r_data);
+
+  always @(posedge clk) begin
+    if (mst_sync_call_now) begin
+      automatic byte unsigned mst_sync_rc;
+      mst_sync_rc = axi_sw_mst_sync_rsp(
+        LOCATION, clocks,
+        8'(mst_b_hs), 32'(axi_slv_b_id), 8'(axi_slv_b_resp),
+        8'(mst_r_hs), 32'(axi_slv_r_id), 8'(axi_slv_r_resp), 8'(axi_slv_r_last),
+        mst_sync_r_data[63:0], mst_sync_r_data[127:64], mst_sync_r_data[191:128], mst_sync_r_data[255:192],
+        mst_sync_r_data[319:256], mst_sync_r_data[383:320], mst_sync_r_data[447:384], mst_sync_r_data[511:448]);
+      if (mst_sync_rc == 8'd2)
+        $display("Warning: [axi_sw_mst %s] +axi_sw_mst_sync slave not quiescent within +axi_sw_sync_wait_us (clock %0d); delivery may be host-timed", tag, clocks);
+    end
+  end
+
   always @(posedge clk) begin
     ar_q_ptrs[0].valid  <= '0;
     aw_q_ptrs[0].valid  <= '0;
@@ -967,12 +1141,12 @@ module axi_sw_mst #(
       w_q_ptrs[0].data.location <= LOCATION;
       w_q_ptrs[0].data.w_ptr    <= w_queue_rptr;
 
-      bs[0].valid         <= axi_slv_b_valid && axi_mst_b_ready;
+      bs[0].valid         <= axi_slv_b_valid && axi_mst_b_ready && !mst_sync;
       bs[0].data.location <= LOCATION;
       bs[0].data.id       <= axi_slv_b_id;
       bs[0].data.resp     <= axi_slv_b_resp;
 
-      rs[0].valid         <= axi_slv_r_valid && axi_mst_r_ready;
+      rs[0].valid         <= axi_slv_r_valid && axi_mst_r_ready && !mst_sync;
       rs[0].data.location <= LOCATION;
       rs[0].data.id       <= axi_slv_r_id;
       rs[0].data.data     <= axi_slv_r_data;
