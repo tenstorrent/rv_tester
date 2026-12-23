@@ -102,8 +102,8 @@ protected:
 private:
   unsigned hartCount_ = 1;
   unsigned broadcastHarts_ = 1; // Harts 0..n-1 take the CTIME write.
-  unsigned numHartCmp_ = 1; // per-hart compare registers, populated or not
-  bool sharedCmp_ = false;  // one more mtimecmp register, not tied to a hart: storage only
+  unsigned numHartCmp_ = 1;     // per-hart compare registers, populated or not
+  bool sharedCmp_ = false;      // one more mtimecmp register, not tied to a hart: storage only
 
   std::vector<uint32_t> soft_;        // Software interrupt: one per hart.
   std::vector<uint64_t> timeCompare_; // mtimecmp mirror (MMR reads): per-hart registers, then the shared register.
