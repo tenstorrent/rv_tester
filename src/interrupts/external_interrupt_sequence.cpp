@@ -115,7 +115,8 @@ void external_interrupt_sequence::configure() {
 // Destructor -- merged metrics from interrupter and event-triggered path
 // ---------------------------------------------------------------------------
 external_interrupt_sequence::~external_interrupt_sequence() {
-  if (FLAGS_metrics) {
+  // Directed MSIs from trickbox writes are counted with +imsic_intr=off too, so a non-zero count is always reported
+  if (FLAGS_metrics && (FLAGS_imsic_intr != "off" || ext_interrupt_count_ != 0)) {
     log(cvm::NONE, "INFO_PASS_METRIC:{{\"external_interrupts_count\": \"{}\"}}\n", ext_interrupt_count_);
     log(cvm::NONE, "INFO_PASS_METRIC:{{\"guest_external_interrupt_count_vgein\": \"{}\"}}\n", intr_vs_id_vgein_);
     log(cvm::NONE, "INFO_PASS_METRIC:{{\"guest_external_interrupt_count_random\": \"{}\"}}\n", intr_vs_id_random_);

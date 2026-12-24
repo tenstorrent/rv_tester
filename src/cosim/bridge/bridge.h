@@ -413,8 +413,6 @@ private:
   uint64_t pre_csr_defermip_ = 0;
   uint64_t resynch_icause_ = 0;
   std::array<uint32_t, max_intr> intr_age_{};
-  uint32_t max_pend_intr_age_ = 0;
-  uint32_t nmi_taken_count_ = 0;
   std::unordered_map<uint64_t, uint64_t> sw_intr_clear_cycle_;
   std::chrono::high_resolution_clock::time_point end_time_;
   std::chrono::high_resolution_clock::time_point start_of_test_;
