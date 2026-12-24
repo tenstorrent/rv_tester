@@ -30,6 +30,7 @@ using namespace CSR;
 #include <cstdlib> // system
 #include <vector>
 #include <fmt/format.h>
+#include <optional>
 #include <random>
 #include <regex>
 
@@ -782,22 +783,51 @@ void bridge::process_dut_instr_retire(hart_id_t hart, rv_instr_t& d) {
   }
 }
 
+struct load_dest_t {
+  cac::resource_t resource;
+  char poke_resource;
+  uint64_t reg;
+};
+
+// Destination register of a scalar load, taken from the opcode Whisper reports.
+// Whisper reports compressed instructions in their 16-bit form, where the register field depends on the quadrant.
+static std::optional<load_dest_t> scalar_load_dest(uint32_t opcode) {
+  const uint32_t quadrant = opcode & 0x3;
+  if (quadrant == 0x3) {
+    const uint64_t rd = (opcode >> 7) & 0x1f;
+    if ((opcode & 0x7f) == 0x07) {
+      // LOAD-FP widths other than flh/flw/fld/flq are vector loads, which have no scalar destination
+      const uint32_t width = (opcode >> 12) & 0x7;
+      if (width < 0x1 || width > 0x4)
+        return std::nullopt;
+      return load_dest_t{cac::resource_t::fp_reg, 'f', rd};
+    }
+    return load_dest_t{cac::resource_t::int_reg, 'r', rd};
+  }
+  // Quadrant 0 holds rd' (x8-x15, f8-f15) in bits 4:2; quadrant 2 (stack-pointer loads) holds a full rd in bits 11:7
+  const uint64_t rd = (quadrant == 0x0) ? 8 + ((opcode >> 2) & 0x7) : (opcode >> 7) & 0x1f;
+  // funct3 001 is c.fld / c.fldsp
+  if (((opcode >> 13) & 0x7) == 0x1)
+    return load_dest_t{cac::resource_t::fp_reg, 'f', rd};
+  return load_dest_t{cac::resource_t::int_reg, 'r', rd};
+}
+
 void bridge::resynch_whisper_on_patch(hart_id_t hart, rv_instr_t& d, const std::string&, const whisper_state_t& w) {
   if (w.is_load) {
     uint64_t pa = 0;
     if (!cvm::registry::messenger.call<whisperClient<uint64_t>::whisperGetLastLdStAddressRPC>(cvm::topology::get_from_hierarchy("TOP.PLATFORM.WHISPER_CLIENT", 0), hart, pa))
       error("Hart {}: Failed to get last Load Store Address\n", hart);
-    if (resynch_on_pa(pa, d.cycle)) {
+    const std::optional<load_dest_t> dest = scalar_load_dest(w.opcode);
+    if (resynch_on_pa(pa, d.cycle) && dest) {
       bool valid;
-      uint64_t rd = (w.opcode & 0xf80) >> 7;
       resource_id_t rid = resource_id_t{
-          .resource = resource_t::int_reg,
-          .offset = rd};
+          .resource = dest->resource,
+          .offset = dest->reg};
       std::vector<bool> bool_vec;
       if (!cac_.GetResource(hart, src_t::dut, rid, bool_vec))
         error("Hart {}: CAC: Failed to GetResource: Register\n", hart);
       uint64_t dword_vec = cac::CreateSizedVec<uint64_t>(bool_vec)[0];
-      if ((!cvm::registry::messenger.call<whisperClient<uint64_t>::whisperPokeRPC>(cvm::topology::get_from_hierarchy("TOP.PLATFORM.WHISPER_CLIENT", 0), hart, d.cycle, 'r', rd, dword_vec, false, false, valid) || !valid) && FLAGS_whisper_client_check)
+      if ((!cvm::registry::messenger.call<whisperClient<uint64_t>::whisperPokeRPC>(cvm::topology::get_from_hierarchy("TOP.PLATFORM.WHISPER_CLIENT", 0), hart, d.cycle, dest->poke_resource, dest->reg, dword_vec, false, false, valid) || !valid) && FLAGS_whisper_client_check)
         error("Hart {}: Failed to poke Whisper\n", hart);
     }
   }
