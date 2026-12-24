@@ -84,6 +84,7 @@ DEFINE_bool(standalone, true, "Enable whisper standalone run at beginning of sim
 DEFINE_bool(csr_metrics, true, "Print the per-hart iss/dut CSR pass-metrics even when the run had no cosim mismatch; set 0 to print them only on a mismatch");
 DEFINE_uint32(max_nmi_resynch_age, 4, "Max age for a pending NMI to be deferred from poking to whisper esp. for newly asserted NMI which DUT is yet to acknowledge");
 DEFINE_uint32(max_pend_intr_age, 392, "Retires allowed after the DUT mip shows a pending interrupt before it must be taken: the retire queue first drains everything older than OldestSpec, which can lead retire by the full ROB (384) plus the retire group that holds it (8)");
+DEFINE_uint32(stce_clear_stip_lead, 16, "Cycles before the retire of a menvcfg.STCE clear within which a time poke that raised STIP in Whisper is ordered after the clear when the DUT mip never showed the bit: the retire lag of a CSR write behind its effect on mip plus the lead of a DUT time sample over the DUT timer compare, with margin");
 DEFINE_bool(preload, false, "Whisper preload");
 
 DEFINE_int32(mcmi_poke_enables, 0, "MCM interface poke enables");
@@ -1431,6 +1432,10 @@ void bridge::pre_step_patch_exit_trap_select(hart_id_t hart, const rv_instr_t& d
 }
 
 void bridge::post_step_interrupt_check(hart_id_t hart, const rv_instr_t& d, const whisper_state_t& w) {
+  // The post-step time poke below is skipped on several paths. A request that is not
+  // served at its own retire is stale and must not act at a later step.
+  const bool stip_ahead_of_stce_clear = stip_ahead_of_stce_clear_ && timer_state_.cycle == d.cycle;
+  stip_ahead_of_stce_clear_ = false;
 
   // Return the bit withheld for this trap step before any early return below.
   const std::bitset<64> trap_withheld_mip = trap_withheld_mip_;
@@ -1544,6 +1549,20 @@ void bridge::post_step_interrupt_check(hart_id_t hart, const rv_instr_t& d, cons
   }
 
   if (poke_time_csr_post_step_) {
+    // STIP is held across the STCE clear and the compare no longer drives it after
+    // this step, so a bit the DUT ordered after its clear never converges on its own.
+    // mvip[STI] aliases the bit while STCE is clear. tmp_mip_prev_ keeps its pre-step
+    // value so the time poke below accounts for every mip bit this step changed.
+    if (stip_ahead_of_stce_clear) {
+      std::bitset<64> w_mip;
+      peek_mip(hart, d.cycle, w_mip);
+      if (w_mip.test(STI) && !dut_mip_.test(STI)) {
+        bridge_log(cvm::MEDIUM, "<{}> STIP raised by a time poke {} cycles ahead of the STCE-clear retire and absent from DUT mip, clearing in Whisper ahead of time poke {:#x}\n", d.cycle, d.cycle - stip_raise_cycle_, timer_state_.timeCsr);
+        w_mip.reset(STI);
+        mvip_ &= ~(uint64_t{1} << STI);
+        poke_mip(hart, d.cycle, w_mip);
+      }
+    }
     poke_time_csr(hart, d.cycle, timer_state_.timeCsr);
     poke_time_csr_post_step_ = false;
   }
@@ -3244,6 +3263,18 @@ void bridge::process_dut_timer(hart_id_t hart, rv_intr_t& i) {
       poke_time_csr_post_step_ = true;
       bridge_log(cvm::MEDIUM, "<{}> Poking time csr to whisper in post step.\n", i.cycle);
       timer_state_ = i;
+      // A menvcfg write takes effect in the DUT ahead of its retire, and a time sample
+      // leads the DUT timer compare. A sample poked inside that lead can raise STIP in
+      // Whisper although the DUT cleared STCE first; with STCE clear neither model
+      // drives the bit, so the DUT mip is the only record of the order. A DUT STIP
+      // toggle since the last step, or a raise older than the lead, is a real mismatch.
+      auto toggled_since_last_step = [](const auto& age) {
+        auto it = age.find(STI);
+        return it != age.end() && it->second <= 1;
+      };
+      stip_ahead_of_stce_clear_ = tmp_mip_prev_.test(STI) && mip_changed_since_last_step_.test(STI) &&
+                                  !dut_mip_.test(STI) && !toggled_since_last_step(dut_mip_age_) && !toggled_since_last_step(dut_mip_clr_age_) &&
+                                  i.cycle >= stip_raise_cycle_ && (i.cycle - stip_raise_cycle_) <= FLAGS_stce_clear_stip_lead;
     } else
       poke_time_csr(hart, i.cycle, i.timeCsr, i.intr_during_ucode);
   }
@@ -3254,6 +3285,8 @@ void bridge::poke_time_csr(hart_id_t hart, uint64_t time, uint64_t time_csr, boo
   // Check mip change and accordingly defer interrupt
   poke_resource(hart, time, 'c', time_.address, time_csr);
   peek_mip(hart, time, tmp_mip_latest_);
+  if (!tmp_mip_prev_.test(STI) && tmp_mip_latest_.test(STI))
+    stip_raise_cycle_ = time;
   check_mip_change(tmp_mip_prev_, tmp_mip_latest_);
   if (tmp_mip_prev_.to_ullong() != tmp_mip_latest_.to_ullong())
     check_and_defer_interrupt(hart, time, tmp_mip_latest_, intr_during_ucode);
