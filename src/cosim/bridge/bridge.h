@@ -393,8 +393,12 @@ private:
   // mip_ also mirrors ISS-side external pending bits, so DUT-anchored checks read dut_mip_
   std::bitset<64> dut_mip_ = 0;
   std::bitset<64> last_step_mip_ = 0;
-  // Sticky OR of all mip bit toggles observed since the last pre-step
+  // Sticky OR of all mip bit toggles observed in Whisper, and of the hardware
+  // rises the DUT mip reported in a later cycle, since the last pre-step
   std::bitset<64> mip_changed_since_last_step_ = 0;
+  // Cycle of the last pre-step. A DUT mip packet of the same cycle is processed
+  // after it, so the order of the two is taken from the cycle
+  uint64_t last_pre_step_cycle_ = 0;
   std::bitset<64> hw_mip_ = 0;
   std::bitset<64> e_mip_ = 0;
   std::bitset<64> prev_hw_mip_ = 0;

@@ -1237,6 +1237,7 @@ void bridge::pre_step_nmi_check(hart_id_t hart, const rv_instr_t& d, whisper_sta
 
 void bridge::pre_step_interrupt_process(hart_id_t hart, const rv_instr_t& d) {
   ++retire_count_;
+  last_pre_step_cycle_ = d.cycle;
   // Set mip ages for resynch cases
   if (prev_hw_mip_ != hw_mip_)
     hw_mip_age_ = 0;
@@ -1267,8 +1268,8 @@ void bridge::pre_step_interrupt_process(hart_id_t hart, const rv_instr_t& d) {
 
   // If DUT takes interrupt, then undefer all interrupts
   // Exception: If Interrupts asserted during ucode sequence then do not undefer those interrupts as they are not yet visible to RTL.
-  // Interrupts raised in Whisper after the last DUT retire were not visible when the DUT selected
-  // this interrupt, so they stay deferred for this step in the same way as the ucode window.
+  // Interrupts raised in Whisper, or first shown by the DUT mip, after the last DUT retire were not visible
+  // when the DUT selected this interrupt, so they stay deferred for this step in the same way as the ucode window.
   if (d.intr) {
     uint64_t dut_intr_bit = intr_mip_bit(d.icause, d.virt_mode);
     const bool dut_intr_bit_raised_after_last_retire = !d.virt_mode && (intr_during_ucode_ | mip_changed_since_last_step_).test(dut_intr_bit);
@@ -3181,6 +3182,21 @@ void bridge::process_dut_interrupt(hart_id_t hart, rv_intr_t& i) {
   // from the LCOFIP bit itself, which is a harness attribution fault.
   if (i.mip_clr[LCOFI] && i.mip_clr.count() == 1 && i.mip_set.none() && !i.seip_set && !i.seip_clr)
     error("Hart {}: LCOFI can only be cleared by software write (not HW)\n", hart);
+
+  // The DUT selects a trap from its own mip, which can show a hardware-raised cause
+  // some cycles after the event that raised it in Whisper. The rise is recorded as
+  // a change at the DUT's observation as well, so the per-step rules still hold the
+  // cause when a retire fell between the two. A packet is processed after the
+  // retires of its own cycle, so only a rise in a later cycle than the last step
+  // counts as raised after it.
+  if (i.cycle > last_pre_step_cycle_) {
+    std::bitset<64> dut_raised = i.mip_set;
+    if (i.seip_set)
+      dut_raised.set(SEI);
+    mip_changed_since_last_step_ |= dut_raised;
+    if (i.intr_during_ucode)
+      intr_during_ucode_ |= dut_raised;
+  }
 
   // Handle each interrupt category
   // External
