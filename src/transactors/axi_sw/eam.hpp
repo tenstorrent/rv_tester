@@ -155,6 +155,8 @@ private:
   uint64_t tb_fail_addr_ = 0;
   uint64_t tb_fail_cnt_ = 0;
   bool tb_fail_en_ = false;
+  // Set once tb_fail_en_ has been written to 1. Stays set after disarming.
+  bool tb_fail_armed_ = false;
   // Number of failures injected since tb_fail_en_ was last written to 1.
   uint64_t tb_fail_injected_ = 0;
 

@@ -120,12 +120,19 @@ bool eam::addr_unsupported_by_arg(axi::addr_t addr) const {
 }
 
 eam::~eam() {
-  if (FLAGS_metrics) {
+  if (!FLAGS_metrics)
+    return;
+
+  // Each count is only reported when its knob is on. A reported 0 then means
+  // the knob was on but had no effect.
+  if (FLAGS_eam_decline_excl_pct > 0)
     cvm::log(cvm::NONE, "INFO_PASS_METRIC:{{\"eam_declined_exclusive_read_count\": \"{}\"}}\n", declined_excl_read_count_);
+  if (pattern_fail_ > 0)
     cvm::log(cvm::NONE, "INFO_PASS_METRIC:{{\"eam_forced_fail_exclusive_write_count\": \"{}\"}}\n", forced_fail_excl_write_count_);
+  if (tb_fail_armed_)
     cvm::log(cvm::NONE, "INFO_PASS_METRIC:{{\"eam_tb_fail_exclusive_write_count\": \"{}\"}}\n", tb_fail_excl_write_count_);
+  if (FLAGS_eam_reservation_ttl != 0)
     cvm::log(cvm::NONE, "INFO_PASS_METRIC:{{\"eam_ttl_fail_exclusive_write_count\": \"{}\"}}\n", ttl_fail_excl_write_count_);
-  }
 }
 
 // Reprogramming either operand starts a new injection window: a test arms
@@ -147,8 +154,10 @@ void eam::set_tb_fail_cnt(uint64_t cnt) {
 
 void eam::set_tb_fail_en(bool en) {
   tb_fail_en_ = en;
-  if (en)
+  if (en) {
+    tb_fail_armed_ = true;
     tb_fail_injected_ = 0;
+  }
   cvm::log(cvm::HIGH, "[eam] tb_fail_en set to {} (tb_fail_addr={:#x}, tb_fail_cnt={})\n",
            en, tb_fail_addr_, tb_fail_cnt_);
 }
