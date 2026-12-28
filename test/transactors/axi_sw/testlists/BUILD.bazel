@@ -48,9 +48,56 @@ sh_test(
     ],
 )
 
+# +axi_sw_sync: every request goes through the blocking import; no import may time out or return host-timed.
+sh_test(
+    name = "axi_sw_tb_sync_verilator",
+    srcs = ["//test/sw_testbench/testlists:sim.sh"],
+    args = [
+        "$(location //test/transactors/axi_sw:axi_sw_tb_verilator)",
+        "+axi_sw_fast_write_response",
+        "+axi_sw_read_latency_fixed=20",
+        "+axi_sw_read_latency_timeout_threshold=6",
+        "+axi_sw_sync=1",
+    ],
+    data = [
+        "//test/transactors/axi_sw:axi_sw_tb_verilator",
+    ],
+    env = {
+        "REQUIRE_METRIC_ZERO": "_sync_timeouts|_sync_ret_mutex|_sync_ret_fifo_full|_late_r_other",
+        "REQUIRE_METRIC_NONZERO": "_sync_calls",
+    },
+)
+
+# The same with +axi_sw_mst_sync and the request grid on. The bench does not drive the masters, so this covers the
+# flag combination and its start-up checks, not the forwarded path.
+sh_test(
+    name = "axi_sw_tb_sync_mst_verilator",
+    srcs = ["//test/sw_testbench/testlists:sim.sh"],
+    args = [
+        "$(location //test/transactors/axi_sw:axi_sw_tb_verilator)",
+        "+axi_sw_fast_write_response",
+        "+axi_sw_read_latency_fixed=20",
+        "+axi_sw_read_latency_timeout_threshold=6",
+        "+axi_sw_sync=1",
+        "+axi_sw_device_addr_lo=0x42000000",
+        "+axi_sw_device_addr_hi=0x421C0000",
+        "+axi_sw_mst_sync=1",
+        "+axi_sw_mst_grid=16",
+    ],
+    data = [
+        "//test/transactors/axi_sw:axi_sw_tb_verilator",
+    ],
+    env = {
+        "REQUIRE_METRIC_ZERO": "_sync_timeouts|_sync_ret_mutex|_sync_ret_fifo_full|_late_r_other|_sync_rsp_timeouts|_sync_push_fallback",
+        "REQUIRE_METRIC_NONZERO": "_sync_calls",
+    },
+)
+
 test_suite(
     name = "all_smoke",
     tests = [
+        ":axi_sw_tb_sync_verilator",
+        ":axi_sw_tb_sync_mst_verilator",
         ":axi_sw_tb_verilator",
         ":axi_sw_tb_fast_write_verilator",
         ":axi_sw_tb_fixed_read_latency_verilator",

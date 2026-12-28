@@ -17,3 +17,4 @@ DECLARE_int32(axi_mst_rrdy_high);
 DECLARE_int32(axi_mst_rrdy_low);
 DECLARE_uint64(axi_sw_rsp_toggle_start);
 DECLARE_uint32(axi_resp_timeout);
+DECLARE_bool(axi_sw_mst_sync);

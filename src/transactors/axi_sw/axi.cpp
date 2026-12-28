@@ -311,6 +311,7 @@ void axi::reset() {
   r_q_.clear();
   b_q_.clear();
   burst_active_ = false;
+  clear_device_accepts();
 }
 
 cvm::messenger::task<void> axi::operator()() {
@@ -332,6 +333,8 @@ cvm::messenger::task<void> axi::operator()() {
     }
 
     burst_active_ = true;
+    active_addr_ = a.addr;
+    active_dev_attr_ = a.cache <= DEV_BUF;
     a_q_.dequeue();
 
     // Exclusive access monitor decision, taken once per transaction so that
@@ -438,6 +441,9 @@ cvm::messenger::task<void> axi::operator()() {
             write_resp = axi::resp_t(uint8_t(write_resp) | uint8_t(wresp.resp));
           } else {
             cvm::log(cvm::HIGH, "[axi] eam squash write: id={}, addr={:#x}, len={}\n", a.id, start, len);
+            // No device will take this write's device-window accept record: drop it.
+            if (n == 1)
+              take_device_accept(a.addr, true);
           }
 
           // Error lists hold STEE-agnostic PAs; strip the STEE distinction bit(s) before lookup

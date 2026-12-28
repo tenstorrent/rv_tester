@@ -51,3 +51,23 @@ if [ -n "$matches" ]; then
     echo "$matches" >&2
     exit 1
 fi
+
+# REQUIRE_METRIC_ZERO / REQUIRE_METRIC_NONZERO (regex on the metric name, optional): every INFO_PASS_METRIC whose
+# name matches must be 0 / at least one must exist and all must be non-zero.
+metric() { grep -oE "INFO_PASS_METRIC:\{\"[^\"]*($1)[^\"]*\": [0-9.]+" "$LOG" || true; }
+if [ -n "${REQUIRE_METRIC_ZERO:-}" ]; then
+    bad=$(metric "$REQUIRE_METRIC_ZERO" | grep -vE ': 0(\.0+)?$' || true)
+    if [ -n "$bad" ]; then
+        echo "sim.sh: metric(s) expected to be 0:" >&2
+        echo "$bad" >&2
+        exit 1
+    fi
+fi
+if [ -n "${REQUIRE_METRIC_NONZERO:-}" ]; then
+    all=$(metric "$REQUIRE_METRIC_NONZERO")
+    if [ -z "$all" ] || echo "$all" | grep -qE ': 0(\.0+)?$'; then
+        echo "sim.sh: metric(s) expected to be non-zero: '$REQUIRE_METRIC_NONZERO'" >&2
+        echo "$all" >&2
+        exit 1
+    fi
+fi
