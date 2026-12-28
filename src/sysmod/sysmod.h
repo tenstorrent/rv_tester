@@ -139,7 +139,6 @@ private:
   uint64_t jtag_ticks_ = 0;
   uint64_t overlay_ticks_ = 0;
   bool cosim_init_ = 0;
-  bool stee = false;
   uint64_t secure_region_start_, secure_region_end_;
 
   inval_load_s inval_load_;

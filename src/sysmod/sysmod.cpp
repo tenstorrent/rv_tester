@@ -469,7 +469,6 @@ void sysmod::reset() {
 void sysmod::set_secure_region(std::string region) {
   if (region == "")
     return;
-  stee = true;
   std::vector<std::string> secure_region = cosim_util::split_string(region, ":");
   secure_region_start_ = std::stoull(secure_region.at(0), nullptr, 0);
   secure_region_end_ = std::stoull(secure_region.at(1), nullptr, 0);
@@ -712,10 +711,7 @@ void sysmod::compose() {
 
 device*
 sysmod::dev(uint64_t addr) {
-  if (stee) {
-    if (addr & FLAGS_pa_mask)
-      addr = addr & ~FLAGS_pa_mask;
-  }
+  addr &= ~FLAGS_pa_mask;
   if (auto* d = find_device([addr](const device& d) { return d.has_addr(addr); }))
     return d;
   cvm::log(cvm::ERROR, "[sysmod] Address not mapped: {:#x}\n", addr);
