@@ -102,8 +102,7 @@ struct axi_sw_defs {
     std::atomic<std::int64_t> max_wait_ns{0};
     std::atomic<std::int64_t> sum_wait_ns{0};
     std::atomic<std::uint64_t> late_r{0};          // RTL reports (+axi_sw_late_r_report): read data missing at its deadline
-    std::atomic<std::uint64_t> late_r_dev_wait{0}; // of those, behind a device access still in flight at the deadline
-                                                   // (the deadline flush returned "device exempt")
+    std::atomic<std::uint64_t> late_r_dev_wait{0}; // of those, waiting for a device access that needs the DUT
   };
 
   struct sync_a_t {
@@ -125,7 +124,8 @@ struct axi_sw_defs {
   };
 
   struct sync_poll_t {
-    bool end; // last poll of the import whatever the result (timeout)
+    bool end;     // last poll of the import whatever the result (timeout)
+    bool release; // this slave is the last one the import polls: its final poll closes the direct window
     bool* quiescent;
     std::atomic<bool>* done;
     sync_stats_t** stats_out;
@@ -134,7 +134,9 @@ struct axi_sw_defs {
   struct late_r_t {
     std::uint64_t clock;
     std::uint64_t age;
-    std::uint8_t dev; // 1: its deadline flush returned "device exempt" (a device access was still in flight on the host)
+    std::uint8_t dev;          // 1: its deadline flush returned "device exempt" (a device access was still in flight on the host)
+    std::uint8_t* device_wait; // out: the read waits for a device access that needs the DUT
+    std::atomic<bool>* done;
   };
 };
 
@@ -325,6 +327,7 @@ private:
 
     // While the import holds the emulator, read data is pushed by the polls on this thread, not the callback thread.
     sync_hold_ = true;
+    axi::open_direct_window();
     if (m.clock > r_dpi_fifo_.rptr_update_time_) {
       r_dpi_fifo_.rptr_update_time_ = m.clock;
       r_dpi_fifo_.rptr_ = m.r_ptr;
@@ -437,6 +440,8 @@ private:
       // The import is about to return: from here on read data is pushed by the callback thread again (r_resp), and
       // anything this poll could not push is handed to it now.
       sync_hold_ = false;
+      if (m.release)
+        axi::close_direct_window();
       bool queued;
       {
         std::lock_guard<std::mutex> l(r_q_mutex_);
@@ -455,13 +460,27 @@ private:
   }
 
   static constexpr std::uint64_t kLateRLogMax = 100;
+  // Messenger thread, emulator stopped in axi_sw_late_r. A read waits for the DUT when its deadline flush was device
+  // exempt, a device access is in flight, or the transaction in the model is a forwarded (device-window) access.
   void process(const axi_sw_defs::late_r_t& m) {
+    struct _t {
+      std::atomic<bool>& d;
+      _t(std::atomic<bool>& d) : d(d) {}
+      ~_t() {
+        d = true;
+        d.notify_one();
+      }
+    } _(*m.done);
+
+    const bool dev = (m.dev & 1) || axi_->device_accesses_in_flight() > 0 ||
+                     (axi_->burst_active() && sync_active_needs_dut());
+    *m.device_wait = dev;
     const std::uint64_t n = sync_stats_.late_r.fetch_add(1) + 1;
-    if (m.dev & 1)
+    if (dev)
       sync_stats_.late_r_dev_wait.fetch_add(1);
-    if (n <= kLateRLogMax)
+    if ((FLAGS_axi_sw_late_r_report || !dev) && n <= kLateRLogMax)
       cvm::log(cvm::NONE, "[axi_sw_late_r] {} clock={} ar_clock={} age={} device_wait={}\n", name_, m.clock,
-               m.clock - m.age, m.age, +m.dev);
+               m.clock - m.age, m.age, +dev);
   }
 
   void process(const RQ& r_q_ptr) {
@@ -736,11 +755,16 @@ public:
         loc_,
         [this](const axi_sw_defs::sync_req_t& v) { this->sync_req(v); });
     // +axi_sw_mst_sync: a master response import holds read data for the polls exactly as this port's own import does.
-    if (FLAGS_axi_sw_sync)
+    if (FLAGS_axi_sw_sync) {
       axi::register_sync_slave(loc_, [this] { sync_hold_ = true; });
+      if (FLAGS_axi_sw_device_addr_hi > FLAGS_axi_sw_device_addr_lo)
+        axi::set_sync_window_ok();
+    }
+    axi::register_xtor(axi::xtor_t::SLAVE, loc_);
   }
 
   ~axi_sw() {
+    axi::unregister_xtor(axi::xtor_t::SLAVE, loc_);
     axi::unregister_sync_slave(loc_);
 
     cvm::log(cvm::NONE, "INFO_PASS_METRIC:{{\"{}_read_bytes\": {}}}\n", name_, read_bytes_);
@@ -757,10 +781,15 @@ public:
       cvm::log(cvm::NONE, "INFO_PASS_METRIC:{{\"{}_sync_mean_wait_us\": {:.1f}}}\n", name_,
                c ? s.sum_wait_ns.load() / 1e3 / c : 0.0);
       cvm::log(cvm::NONE, "INFO_PASS_METRIC:{{\"{}_sync_max_wait_us\": {:.1f}}}\n", name_, s.max_wait_ns.load() / 1e3);
+      if (s.timeouts.load() || s.ret_mutex.load() || s.ret_fifo_full.load())
+        cvm::log(cvm::NONE, "Warning: [{}] +axi_sw_sync: {} timeouts, {} mutex returns, {} full-queue returns; read delivery was host-timed for those imports\n",
+                 name_, s.timeouts.load(), s.ret_mutex.load(), s.ret_fifo_full.load());
     }
-    if (FLAGS_axi_sw_late_r_report) {
-      cvm::log(cvm::NONE, "INFO_PASS_METRIC:{{\"{}_late_r\": {}}}\n", name_, sync_stats_.late_r.load());
-      cvm::log(cvm::NONE, "INFO_PASS_METRIC:{{\"{}_late_r_device_wait\": {}}}\n", name_, sync_stats_.late_r_dev_wait.load());
+    if (FLAGS_axi_sw_late_r_report || FLAGS_axi_sw_sync) {
+      const uint64_t late = sync_stats_.late_r.load(), dev = sync_stats_.late_r_dev_wait.load();
+      cvm::log(cvm::NONE, "INFO_PASS_METRIC:{{\"{}_late_r\": {}}}\n", name_, late);
+      cvm::log(cvm::NONE, "INFO_PASS_METRIC:{{\"{}_late_r_device_wait\": {}}}\n", name_, dev);
+      cvm::log(cvm::NONE, "INFO_PASS_METRIC:{{\"{}_late_r_other\": {}}}\n", name_, late - dev);
     }
 
     if (axi_) {

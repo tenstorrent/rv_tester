@@ -210,14 +210,16 @@ private:
   std::vector<bool> fwd_ids_;                   // id carries a request that forwards a device-window access
   bool w_direct_ = false;                       // the W beats being pushed belong to an AW pushed with the emulator held
   std::atomic<std::uint64_t> async_pending_{0}; // callback-thread pushes queued and not yet executed
+  bool sync_cfg_checked_ = false;
   axi_sw_mst_sync_stats_t sync_stats_;
 
-  // A forwarded request may be pushed straight to the RTL only while an import holds the emulator and no earlier
-  // push is still waiting on the callback thread (it would be overtaken in the RTL queue).
+  // A forwarded request may be pushed straight to the RTL only inside an import's direct window (the emulator is
+  // held and the import has not made its last poll) and while no earlier push is still waiting on the callback
+  // thread (it would be overtaken in the RTL queue).
   bool direct_ok(bool forwarded) {
     if (!FLAGS_axi_sw_mst_sync || !forwarded)
       return false;
-    if (axi::emu_held() && async_pending_.load() == 0)
+    if (axi::direct_window_open() && async_pending_.load() == 0)
       return true;
     sync_stats_.push_fallback.fetch_add(1);
     return false;
@@ -252,6 +254,8 @@ private:
   // The B and/or R beat of one clock (messenger thread; the DPI thread waits on m.done with the emulator stopped).
   // For a forwarded access the slaves are put on hold first, so the read data this response unblocks is pushed by
   // the quiescence polls that follow, not by the callback thread.
+  // This relies on messenger.signal being immediate: process(b)/process(r) resume the device coroutine that waits for
+  // the response inside this handler, so it has run (and pushed its next forwarded request) before the first poll.
   void sync_rsp(const axi_sw_mst_sync_rsp_t& m) {
     struct _t {
       std::atomic<bool>& d;
@@ -268,7 +272,21 @@ private:
       fwd = fwd || fwd_ids_[m.b_id];
     if (m.r_valid && m.r_last && m.r_id < fwd_ids_.size())
       fwd = fwd || fwd_ids_[m.r_id];
-    fwd = fwd && bool(axi::sync_quiesce_all_);
+    if (!sync_cfg_checked_) {
+      sync_cfg_checked_ = true;
+      if (!axi::sync_window_ok())
+        cvm::log(cvm::ERROR, "[{}] +axi_sw_mst_sync needs +axi_sw_sync and +axi_sw_device_addr_lo/hi on an axi_sw slave\n", name_);
+    }
+    // Polls follow only for a forwarded access with a +axi_sw_sync slave to poll; the last one closes the window.
+    fwd = fwd && bool(axi::sync_quiesce_all_) && !axi::sync_slave_locs().empty();
+    axi::open_direct_window();
+    struct _w {
+      bool close;
+      ~_w() {
+        if (close)
+          axi::close_direct_window();
+      }
+    } _w_{!fwd};
     if (fwd)
       axi::sync_hold_all();
     *m.forwarded = fwd;
@@ -345,6 +363,7 @@ public:
         loc_,
         [this](const axi_sw_mst_sync_rsp_t& v) { this->sync_rsp(v); });
     axi_sw_mst_alive.fetch_add(1);
+    axi::register_xtor(axi::xtor_t::MASTER, loc_);
 
     connect<
         axi::a_t,
@@ -365,6 +384,7 @@ public:
   }
 
   ~axi_sw_mst() {
+    axi::unregister_xtor(axi::xtor_t::MASTER, loc_);
     axi_sw_mst_alive.fetch_sub(1);
     if (FLAGS_axi_sw_mst_sync) {
       const auto& s = sync_stats_;

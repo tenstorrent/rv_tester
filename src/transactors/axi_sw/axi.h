@@ -298,7 +298,8 @@ public:
   // (mmr_txn_router) so axi_sw_mst can tell a forwarded device-window access from its other requests
   // (+axi_sw_mst_sync). axi_sw records each one inside the access's axi_sw_sync_req import, before it dispatches the
   // access, so the record always exists when the forwarding device takes it. Records are keyed by (address,
-  // read/write) and consumed oldest first per key.
+  // read/write) and consumed oldest first per key. Only the first beat of a burst and the write half of an atomic have
+  // a record: later beats and the atomic's read go out as non-forwarded requests ([axi_sw_mst_other] lines).
   struct device_accept_t {
     addr_t addr;
     bool write;
@@ -325,6 +326,11 @@ public:
     return clock;
   }
 
+  static void clear_device_accepts() {
+    std::lock_guard<std::mutex> l(device_accept_mutex_);
+    device_accepts_.clear();
+  }
+
 private:
   static inline std::mutex device_accept_mutex_;
   static inline std::deque<device_accept_t> device_accepts_;
@@ -335,6 +341,11 @@ public:
   //   emu_held_: number of blocking imports (axi_sw_sync_req, axi_sw_mst_sync_rsp) currently holding the emulator.
   //     While it is > 0 the DUT clock is stopped, so an export called from the messenger thread lands on a clock that
   //     depends only on the DUT.
+  //   direct window (messenger thread only): open from the handler of a blocking import to the handler of that
+  //     import's last poll. emu_held_ alone can still read > 0 on the messenger thread after the last poll, while the
+  //     DPI thread is returning from the import; a push made then would land on a host-timed clock.
+  //   sync_window_ok_: an axi_sw slave runs +axi_sw_sync with a device window (checked by +axi_sw_mst_sync).
+  //   slaves_ / masters_: locations with a live transactor, so an import for any other location returns at once.
   //   sync_hold_all(): messenger thread; every +axi_sw_sync slave stops handing read data to the callback thread, as
   //     it does inside its own import, until its next quiescent poll.
   //   sync_quiesce_all_: DPI thread; polls every +axi_sw_sync slave until it is quiescent (returns true on a timeout).
@@ -346,6 +357,36 @@ public:
     emu_hold_guard& operator=(const emu_hold_guard&) = delete;
   };
   static bool emu_held() { return emu_held_.load() > 0; }
+
+  static void open_direct_window() { direct_window_ = true; }
+  static void close_direct_window() { direct_window_ = false; }
+  static bool direct_window_open() { return direct_window_ && emu_held(); }
+
+  static void set_sync_window_ok() { sync_window_ok_ = true; }
+  static bool sync_window_ok() { return sync_window_ok_; }
+
+  enum class xtor_t { SLAVE,
+                      MASTER };
+  static void register_xtor(xtor_t t, cvm::topology::loc_t loc) {
+    std::lock_guard<std::mutex> l(sync_slaves_mutex_);
+    (t == xtor_t::SLAVE ? slaves_ : masters_).push_back(loc);
+    if (t == xtor_t::SLAVE)
+      slaves_seen_.push_back(loc);
+  }
+  // True if a slave was ever constructed at loc (it may be destroyed by now, e.g. at end of test).
+  static bool slave_seen(cvm::topology::loc_t loc) {
+    std::lock_guard<std::mutex> l(sync_slaves_mutex_);
+    return std::find(slaves_seen_.begin(), slaves_seen_.end(), loc) != slaves_seen_.end();
+  }
+  static void unregister_xtor(xtor_t t, cvm::topology::loc_t loc) {
+    std::lock_guard<std::mutex> l(sync_slaves_mutex_);
+    std::erase(t == xtor_t::SLAVE ? slaves_ : masters_, loc);
+  }
+  static bool xtor_alive(xtor_t t, cvm::topology::loc_t loc) {
+    std::lock_guard<std::mutex> l(sync_slaves_mutex_);
+    const auto& v = t == xtor_t::SLAVE ? slaves_ : masters_;
+    return std::find(v.begin(), v.end(), loc) != v.end();
+  }
 
   static void register_sync_slave(cvm::topology::loc_t loc, std::function<void()> hold) {
     std::lock_guard<std::mutex> l(sync_slaves_mutex_);
@@ -371,6 +412,11 @@ public:
 
 private:
   static inline std::atomic<int> emu_held_{0};
+  static inline bool direct_window_ = false;
+  static inline std::atomic<bool> sync_window_ok_{false};
+  static inline std::vector<cvm::topology::loc_t> slaves_;
+  static inline std::vector<cvm::topology::loc_t> masters_;
+  static inline std::vector<cvm::topology::loc_t> slaves_seen_;
   static inline std::mutex sync_slaves_mutex_;
   static inline std::vector<std::pair<cvm::topology::loc_t, std::function<void()>>> sync_slaves_;
 

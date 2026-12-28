@@ -29,7 +29,7 @@ std::uint8_t axi_sw_mst_sync_rsp(cvm::topology::loc_t loc, std::uint64_t clock,
                                  std::uint8_t r_valid, std::uint32_t r_id, std::uint8_t r_resp, std::uint8_t r_last,
                                  std::uint64_t r_d0, std::uint64_t r_d1, std::uint64_t r_d2, std::uint64_t r_d3,
                                  std::uint64_t r_d4, std::uint64_t r_d5, std::uint64_t r_d6, std::uint64_t r_d7) {
-  if (axi_sw_mst_alive.load() <= 0)
+  if (axi_sw_mst_alive.load() <= 0 || !axi::xtor_alive(axi::xtor_t::MASTER, loc))
     return 0;
   axi::emu_hold_guard held;
   const auto t0 = std::chrono::steady_clock::now();

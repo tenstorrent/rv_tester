@@ -198,6 +198,23 @@ module axi_sw #(
   r_t r;
     `AXI_SW_DPI_FIFO(axi_sw_r, r_t, R_Q_MAX, clk, sys_reset, reset_n, axi_slv_r_valid && axi_mst_r_ready, r_queue_rptr_incremented, r_queue_empty, r_queue_full, r, r_queue_rptr)
 
+  // Reads whose last beat is in the R queue (+axi_sw_sync flush condition). r_last_wcnt_nxt is written only from the
+  // DPI side (push and reset), as the FIFO write pointer is.
+  typedef logic [$clog2(R_Q_MAX+1)-1:0] r_last_cnt_t;
+  r_last_cnt_t r_last_wcnt_nxt, r_last_wcnt, r_last_rcnt, r_last_queued;
+  function void axi_sw_r_last_reset();
+    r_last_wcnt_nxt = '0;
+  endfunction
+  export "DPI-C" function axi_sw_r_last_reset;
+  always @(posedge clk) begin
+    r_last_wcnt <= r_last_wcnt_nxt;
+    if (sys_reset)
+      r_last_rcnt <= '0;
+    else if (reset_n && axi_slv_r_valid && axi_mst_r_ready && axi_slv_r_last)
+      r_last_rcnt <= r_last_rcnt + r_last_cnt_t'(1);
+  end
+  assign r_last_queued = r_last_wcnt - r_last_rcnt;
+
   `define AXI_SW_R_SIZED(S)                                                                                                                   \
         function void axi_sw_r_``S (int unsigned id, byte unsigned resp, byte unsigned data[S], byte unsigned last, shortint unsigned latency); \
             data_t d;                                                                                                                           \
@@ -209,6 +226,7 @@ module axi_sw #(
                 end                                                                                                                             \
                 rd = '{id: id_t'(id), data: data_t'(d), resp: 2'(resp), last: 1'(last), latency: 16'(latency)};                                 \
                 `AXI_SW_DPI_FIFO_PUSH(axi_sw_r,R_Q_MAX,rd,r_queue_rptr)                                                                         \
+                if (reset_n && last != 0) r_last_wcnt_nxt = r_last_wcnt_nxt + r_last_cnt_t'(1);                                                 \
             end                                                                                                                                 \
         endfunction                                                                                                                             \
         export "DPI-C" function axi_sw_r_``S;
@@ -472,6 +490,8 @@ module axi_sw #(
   end
 
   localparam int CW = 16;
+  // +axi_sw_sync: clocks the flush waits after a sync import (see missing_flush_cond).
+  localparam int unsigned SYNC_SETTLE_CLOCKS = 4;
   int unsigned read_latency                   = '0;
   int unsigned read_latency_timeout_threshold = '0;
   int unsigned read_latency_fifo_threshold    = '0;
@@ -499,6 +519,10 @@ module axi_sw #(
       if (sync_req && (USER_WIDTH > 64 || DATA_WIDTH > 512 || ID_WIDTH > 32 || ADDR_WIDTH > 64))
         $error("Error: [axi_sw %s] +axi_sw_sync needs USER_WIDTH <= 64, DATA_WIDTH <= 512, ID_WIDTH <= 32, ADDR_WIDTH <= 64", tag);
       if (sync_req && !read_latency_fixed) $error("Error: +axi_sw_sync requires +axi_sw_read_latency_fixed");
+      if (sync_req && read_latency_timeout_threshold <= SYNC_SETTLE_CLOCKS)
+        $error("Error: [axi_sw %s] +axi_sw_sync requires +axi_sw_read_latency_timeout_threshold > %0d (is %0d)", tag, SYNC_SETTLE_CLOCKS, read_latency_timeout_threshold);
+      if (sync_req && !fast_b_response)
+        $error("Error: [axi_sw %s] +axi_sw_sync requires +axi_sw_fast_write_response (write responses are host-timed without it)", tag);
       if (read_latency != 0 && read_latency_timeout_threshold > read_latency) $error("Error: +axi_flush_threshold (%0d) > +axi_sw_read_latency_max/+axi_sw_read_latency_fixed (%0d)", read_latency_timeout_threshold, read_latency);
     end
   end
@@ -554,14 +578,13 @@ module axi_sw #(
 
   logic missing_flush_cond;
   // With +axi_sw_sync the flush is only a backstop (read data normally arrives inside the sync import of its AR), so
-  // it flushes only while some outstanding AR still lacks queued read data, and not in a clock that already makes a
-  // sync import. Without +axi_sw_sync the flush condition is unchanged (any outstanding AR).
-  // Data pushed by the export inside a sync import shows in axi_sw_r_size only some clocks after the import, while its
-  // AR is counted in ar_history_size at once, so right after a sync import the size compare reports missing data that
+  // it flushes only while some outstanding read still lacks its last beat in the R queue, and not in a clock that
+  // already makes a sync import. Without +axi_sw_sync the flush condition is unchanged (any outstanding AR).
+  // Data pushed by the export inside a sync import shows in r_last_queued only some clocks after the import, while its
+  // AR is counted in ar_history_size at once, so right after a sync import the compare reports missing data that
   // is already on its way (measured: 22M such flushes with nothing to push in a 52-test gcc run, none of them late).
   // In sync mode the flush therefore waits SYNC_SETTLE_CLOCKS clocks after the last sync import; the deadline margin
-  // (+axi_sw_read_latency_timeout_threshold) must be larger than that.
-  localparam int unsigned SYNC_SETTLE_CLOCKS = 4;
+  // (+axi_sw_read_latency_timeout_threshold) must be larger than that (checked at reset).
   logic [3:0] sync_since;  // clocks since the last sync import, saturating
   logic       sync_settling;
   always_ff @(posedge clk) begin
@@ -570,14 +593,14 @@ module axi_sw #(
     else if (sync_since != '1)    sync_since <= sync_since + 4'd1;
   end
   assign sync_settling = sync_req && (sync_call_now || sync_since < 4'(SYNC_SETTLE_CLOCKS));
-  assign missing_flush_cond = sync_req ? (axi_sw_r_size < ar_history_size && !sync_settling) : 1'b1;
+  assign missing_flush_cond = sync_req ? (32'(r_last_queued) < 32'(ar_history_size) && !sync_settling) : 1'b1;
 
-  // +axi_sw_late_r_report (report only): the oldest outstanding read has reached its fixed latency and its data is not
-  // in the R queue. Reported once per read. dev = 1 when the flush made for this read returned "device exempt", i.e.
-  // the host still had a device access in flight ahead of it; such a read legitimately waits for the DUT and is
-  // counted separately on the host (<port>_late_r_device_wait).
-  import "DPI-C" function void axi_sw_late_r(int unsigned location, longint unsigned clock, longint unsigned age,
-                                             byte unsigned dev);
+  // Late-read check (+axi_sw_sync, or +axi_sw_late_r_report): the oldest outstanding read has reached its fixed latency
+  // and its data is not in the R queue. Evaluated every clock, reported once per read. The host answers 1 when the read
+  // waits for a device access that needs the DUT (counted in <port>_late_r_device_wait) and 0 otherwise
+  // (<port>_late_r_other, warned about in sync mode). dev = 1 when the flush made for this read returned "device exempt".
+  import "DPI-C" function byte unsigned axi_sw_late_r(int unsigned location, longint unsigned clock,
+                                                      longint unsigned age, byte unsigned dev);
   logic late_r_flagged, late_r_wait_seen;
   logic flush_dev_exempt;  // the flush import of the previous clock returned 2
   logic [CW-1:0] late_r_age;
@@ -588,9 +611,13 @@ module axi_sw #(
       late_r_wait_seen <= '0;
     end else begin
       if (flush_dev_exempt) late_r_wait_seen <= '1;
-      if (late_r_report && read_latency_fixed && !late_r_flagged && r_queue_empty && late_r_age >= CW'(read_latency)) begin
+      if ((late_r_report || sync_req) && (LOCATION != cvm_topology::nil) && read_latency_fixed && !late_r_flagged
+          && r_queue_empty && late_r_age >= CW'(read_latency)) begin
+        automatic byte unsigned late_r_rc;
         late_r_flagged <= '1;
-        axi_sw_late_r(LOCATION, clocks, 64'(late_r_age), {7'd0, late_r_wait_seen || flush_dev_exempt});
+        late_r_rc = axi_sw_late_r(LOCATION, clocks, 64'(late_r_age), {7'd0, late_r_wait_seen || flush_dev_exempt});
+        if (sync_req && late_r_rc == 8'd0)
+          $display("Warning: [axi_sw %s] +axi_sw_sync read data missing at its +axi_sw_read_latency_fixed deadline with no device access in flight (clock %0d)", tag, clocks);
       end
     end
   end
