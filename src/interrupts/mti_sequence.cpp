@@ -41,7 +41,8 @@ void mti_sequence::configure() {
 }
 
 mti_sequence::~mti_sequence() {
-  if (FLAGS_metrics)
+  // Only reported when the sequence is enabled; +mti_rand_en enables it with +mti=off
+  if (FLAGS_metrics && (FLAGS_mti_rand_en || FLAGS_mti != "off"))
     cvm::log(cvm::NONE, "INFO_PASS_METRIC:{{\"hart{}_mti_toggled_count\": \"{}\"}}\n", id_, mti_count_);
 }
 

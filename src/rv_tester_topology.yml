@@ -30,6 +30,10 @@ rv_tester: &rv_tester
             - clint
           attrs:
               clock_divisor: 100
+      aclint:
+          count: 1
+          type:
+            - aclint
       trickbox:
           count: 1
           type:

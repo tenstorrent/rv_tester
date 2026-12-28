@@ -96,7 +96,8 @@ void io_coh_helper::read_dev(uint64_t addr, size_t length, data_t& data) {
 }
 
 io_coh_helper::~io_coh_helper() {
-  if (FLAGS_metrics) {
+  // Only reported when the helper did at least one access
+  if (FLAGS_metrics && (num_writes != 0 || num_reads != 0)) {
     cvm::log(cvm::NONE, "INFO_PASS_METRIC:{{\"io_coh_helper_num_writes\": \"{}\"}}\n", num_writes);
     cvm::log(cvm::NONE, "INFO_PASS_METRIC:{{\"io_coh_helper_num_reads\": \"{}\"}}\n", num_reads);
   }

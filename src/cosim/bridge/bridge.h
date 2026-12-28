@@ -200,6 +200,7 @@ private:
   void pre_step_nmi_check(hart_id_t hart, const rv_instr_t& d, whisper_state_t& w);
   void pre_step_interrupt_process(hart_id_t hart, const rv_instr_t& d);
   void pre_step_trap_pending_restore(hart_id_t hart, const rv_instr_t& d);
+  void pre_step_trap_pending_withhold(hart_id_t hart, const rv_instr_t& d, uint64_t intr_bit);
   bool dut_pending_recently(uint64_t intr_bit);
   void pre_step_patch_exit_trap_select(hart_id_t hart, const rv_instr_t& d);
   void post_step_nmi_check(hart_id_t hart, const rv_instr_t& d, whisper_state_t& w);
@@ -412,8 +413,6 @@ private:
   uint64_t pre_csr_defermip_ = 0;
   uint64_t resynch_icause_ = 0;
   std::array<uint32_t, max_intr> intr_age_{};
-  uint32_t max_pend_intr_age_ = 0;
-  uint32_t nmi_taken_count_ = 0;
   std::unordered_map<uint64_t, uint64_t> sw_intr_clear_cycle_;
   std::chrono::high_resolution_clock::time_point end_time_;
   std::chrono::high_resolution_clock::time_point start_of_test_;
@@ -492,6 +491,7 @@ private:
   uint64_t imsic_bypass_hold_msi_release_count_ = 0;
   uint64_t imsic_bypass_hold_taken_release_count_ = 0;
   std::bitset<64> trap_restored_mip_ = 0;
+  std::bitset<64> trap_withheld_mip_ = 0;
   bool trap_restore_at_patch_exit_ = false;
   rv_intr_t timer_state_{};
   bool intr_partially_deferred_ = false;
