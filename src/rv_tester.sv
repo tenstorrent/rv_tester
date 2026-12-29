@@ -149,7 +149,7 @@ module rv_tester
   import "DPI-C" function void rv_tester_set_clock_freq(input int unsigned profile, input int unsigned clk, input int unsigned freq_mhz);
   import "DPI-C" function void rv_tester_clk_profile_error(input int profile, input int max_profile);
   import "DPI-C" function int unsigned rv_tester_next_clk_profile(input int unsigned current, input int unsigned num_profiles);
-  import "DPI-C" function void rv_tester_scale_timeouts(input int unsigned profile, input int unsigned start_profile, input int unsigned tb_clk, input int unsigned core_clk);
+  import "DPI-C" function void rv_tester_scale_timeouts(input int unsigned profile, input int unsigned start_profile, input int unsigned tb_clk, input int unsigned core_clk, input LU tb_cycles);
   import "DPI-C" function void rv_tester_set_seed();
   import "DPI-C" context function void rv_tester_cvm_error_handler();
   import "DPI-C" context function void rv_tester_parse_memmap(int unsigned no_addr_rules, int num_ways, int num_sets, int num_blocks, int addr_width, int data_width);
@@ -498,7 +498,7 @@ module rv_tester
       end
     end
     if (clk_profile_changed) begin
-      rv_tester_scale_timeouts(32'(clock_mode), 32'(clk_profile), TB_CLK_IDX, CORE_CLK_IDX);
+      rv_tester_scale_timeouts(32'(clock_mode), 32'(clk_profile), TB_CLK_IDX, CORE_CLK_IDX, clocks);
       quiesce_timeout <= cvm_plusargs::get_int("quiesce_timeout");
     end
     timeouts_rescaled <= clk_profile_changed;

@@ -21,14 +21,18 @@ enum class counting_clk { tb,
 struct scaled_timeout {
   const char* flag;
   counting_clk clk;
+  // The limit is compared with the TB cycle count since reset: at a switch, carry the unused part
+  // of the budget into the new profile instead of rescaling the whole limit from the base.
+  bool carry;
   uint64_t base = 0;
   uint64_t scaled = 0;
+  double scale = 1.0;
 };
 
 std::array<scaled_timeout, 3> scaled_timeouts{{
-    {"max_cycle", counting_clk::tb},
-    {"max_stall_cycle", counting_clk::core},
-    {"quiesce_timeout", counting_clk::tb},
+    {"max_cycle", counting_clk::tb, true},
+    {"max_stall_cycle", counting_clk::core, false},
+    {"quiesce_timeout", counting_clk::tb, false},
 }};
 
 double timeout_scale(const uint32_t profile, const uint32_t start_profile, const uint32_t clk) {
@@ -47,7 +51,7 @@ double timeout_scale(const uint32_t profile, const uint32_t start_profile, const
   return scale;
 }
 
-void rescale(scaled_timeout& timeout, const uint32_t profile, const double scale) {
+void rescale(scaled_timeout& timeout, const uint32_t profile, const double scale, const uint64_t tb_cycles) {
   gflags::CommandLineFlagInfo info;
   if (!gflags::GetCommandLineFlagInfo(timeout.flag, &info)) {
     return;
@@ -59,8 +63,19 @@ void rescale(scaled_timeout& timeout, const uint32_t profile, const double scale
   // A value other than the last one written here was set by the command line or another component
   if (static_cast<uint64_t>(current) != timeout.scaled) {
     timeout.base = static_cast<uint64_t>(current);
+    timeout.scale = 1.0;
   }
-  const auto scaled = static_cast<uint64_t>(std::llround(static_cast<double>(timeout.base) * scale));
+  uint64_t scaled;
+  if (timeout.carry) {
+    // Cycles left in the old profile, converted to the new profile's rate. Cycles already spent stay spent,
+    // so a switch to a faster profile does not take back time the test has already used.
+    const uint64_t limit = static_cast<uint64_t>(current);
+    const uint64_t left = limit > tb_cycles ? limit - tb_cycles : 0;
+    scaled = tb_cycles + static_cast<uint64_t>(std::llround(static_cast<double>(left) * scale / timeout.scale));
+  } else {
+    scaled = static_cast<uint64_t>(std::llround(static_cast<double>(timeout.base) * scale));
+  }
+  timeout.scale = scale;
   if (gflags::SetCommandLineOption(timeout.flag, std::to_string(scaled).c_str()).empty()) {
     cvm::log(cvm::ERROR, "+{}={} scaled for clock profile {} does not fit the flag\n", timeout.flag, scaled, profile);
     return;
@@ -101,12 +116,12 @@ extern "C" void rv_tester_set_clock_freq(const uint32_t profile, const uint32_t 
 }
 
 extern "C" void rv_tester_scale_timeouts(const uint32_t profile, const uint32_t start_profile, const uint32_t tb_clk,
-                                         const uint32_t core_clk) {
+                                         const uint32_t core_clk, const uint64_t tb_cycles) {
   if (profile >= freq_table.size() || start_profile >= freq_table.size()) {
     return;
   }
   for (auto& timeout : scaled_timeouts) {
     rescale(timeout, profile,
-            timeout_scale(profile, start_profile, timeout.clk == counting_clk::tb ? tb_clk : core_clk));
+            timeout_scale(profile, start_profile, timeout.clk == counting_clk::tb ? tb_clk : core_clk), tb_cycles);
   }
 }
