@@ -73,6 +73,7 @@ module rv_tester
   int clk_profile = 0;
   int freq_switch_ncycles = 0;
   bit dyn_clk_switch = '0;
+  logic [CLK_MODE_W-1:0] clk_switch_next;
   bit rv_tester_reset_d1 = '0;
   bit clk_profile_timeout_scale = '0;
   bit clk_profile_changed = '0;
@@ -119,7 +120,7 @@ module rv_tester
     if (rv_tester_reset || rv_tester_reset_d1 || !dyn_clk_switch) begin
       clock_mode_next = CLK_MODE_W'(clk_profile);
     end else if (freq_switch_ncycles != 0 && (clocks % longint'(freq_switch_ncycles)) == 0) begin
-      clock_mode_next = (clock_mode == CLK_MODE_W'(NUM_CLK_PROFILES)) ? CLK_MODE_W'(1) : clock_mode + 1'b1;
+      clock_mode_next = clk_switch_next;
     end
   end
 
@@ -127,6 +128,11 @@ module rv_tester
     rv_tester_reset_d1 <= rv_tester_reset;
     clock_mode         <= clock_mode_next;
     clk_profile_changed <= dyn_clk_switch && clk_profile_timeout_scale && clock_mode_next != clock_mode;
+    // Next +dyn_clk_switch profile, chosen in C++ from +dyn_clk_switch_profile when reset releases and on
+    // every switch. It is registered because a random choice in always_comb could be drawn more than once.
+    if (dyn_clk_switch && (rv_tester_reset_d1 || clock_mode_next != clock_mode)) begin
+      clk_switch_next <= CLK_MODE_W'(rv_tester_next_clk_profile(32'(clock_mode_next), NUM_CLK_PROFILES));
+    end
     if (clock_mode_next != clock_mode) begin
       $display("<%0d> rv_tester: clock_mode %0d -> %0d", clocks, clock_mode, clock_mode_next);
     end
@@ -142,6 +148,7 @@ module rv_tester
   import "DPI-C" function int rv_tester_init(); // dummy return value so that this gets called immediately. need this to happen before any other DPIs are called.
   import "DPI-C" function void rv_tester_set_clock_freq(input int unsigned profile, input int unsigned clk, input int unsigned freq_mhz);
   import "DPI-C" function void rv_tester_clk_profile_error(input int profile, input int max_profile);
+  import "DPI-C" function int unsigned rv_tester_next_clk_profile(input int unsigned current, input int unsigned num_profiles);
   import "DPI-C" function void rv_tester_scale_timeouts(input int unsigned profile, input int unsigned start_profile, input int unsigned tb_clk, input int unsigned core_clk);
   import "DPI-C" function void rv_tester_set_seed();
   import "DPI-C" context function void rv_tester_cvm_error_handler();
@@ -201,6 +208,10 @@ module rv_tester
 
   logic warm_reset_req_d1;
   logic dmi_warm_reset;
+  // A reset request counts from its detected edge until the DUT reset it causes, however briefly the requester drives it
+  logic reset_req_pending = 1'b0;
+  logic reset_req_outstanding;
+  assign reset_req_outstanding = warm_reset_now || reset_req_pending;
 
   int num_builds = -1;
 
@@ -411,7 +422,7 @@ module rv_tester
       if (rv_tester_reset || (rvt_reload && $test$plusargs("whisper_loadfrom"))) begin
         $display("[RVTESTER]: new test");
         _ = rv_tester_init();
-        /* RVDE-31919 CVM_REGISTRY_SET_SCOPE
+        /* CVM_REGISTRY_SET_SCOPE
         * The macro makes zEMI3 insert a 3-state cvm_registry_set_scope service state machine as the first machine in <inst>tester, shifting every other one down a slot.
         * That retiming makes the always block miss the one-cycle deposited rv_tester_reset pulse → reset branch never runs → registry never built → hang at cycle ~11-12 with core_no_fetch stuck high.
         */
@@ -548,7 +559,7 @@ module rv_tester
       end
 
       // Components that persist across warm resets are torn down only when no rerun is pending
-      final_terminate = num_reruns == '0 && !warm_reset_req && !shifted_dut_reset_req;
+      final_terminate = num_reruns == '0 && !reset_req_outstanding && !shifted_dut_reset_req;
       shutdowned = rv_tester_shutdown_registry(unconditional_terminate || final_terminate) != '0;
 `ifndef SVA_S_EVENTUALLY_UNSUPPORTED
       fml_shutdowned = shutdowned;
@@ -644,21 +655,30 @@ end
 
   always@(posedge dut_clk[TB_CLK_IDX]) begin
     if (reset_pullup)
-      if (!warm_reset_req && !(dut_reset_req || shifted_dut_reset_req))
+      if (!reset_req_outstanding && !(dut_reset_req || shifted_dut_reset_req))
         cold_reset_pullup <= '1;
       else
         warm_reset_pullup_ <= '1;
+    if (warm_reset_now)
+      reset_req_pending <= '1;
     if (cold_reset) begin
       cold_reset_pullup <= '0;
       warm_reset_pullup_ <= '0;
+      reset_req_pending <= '0;
     end
-    if (warm_reset)
+    if (warm_reset) begin
       warm_reset_pullup_ <= '0;
+      reset_req_pending <= '0;
+    end
   end
 
   // posedge on dut_reset_req should trigger a warm reset
   always @(posedge dut_clk[AXI_CLK_IDX]) begin
     dut_reset_req_d1 <= dut_reset_req;
+  end
+
+  // Requesters run on any DUT clock; TB_CLK is the fastest clock, so a request held for one cycle of any DUT clock is seen
+  always @(posedge dut_clk[TB_CLK_IDX]) begin
     shifted_dut_reset_req_d1 <= shifted_dut_reset_req;
     if (warm_reset_now) begin
       /* verilator lint_off BLKSEQ */
@@ -727,24 +747,14 @@ end
   `RV_TESTER_TRANSACTIONS_DOMAIN(2, dut_clk[AXI_CLK_IDX]);
   `RV_TESTER_TRANSACTIONS_DOMAIN(3, dut_clk[SOC_CLK_IDX]);
 
-  // Writeback logic
-  logic [1:0] mcm_writeback_valid[7:0]; // since it can be present for 8 cosim instances
-  assign mcm_writeback_valid[0] = writeback_cl_valid;
-  for(genvar i = 1; i < 8; i++) begin
-    assign mcm_writeback_valid[i] = 2'b00;
-  end
-
-  // Dfetch logic
-  logic [1:0] mcm_dfetch_valid[7:0]; // since it can be present for 8 cosim instances
-  assign mcm_dfetch_valid[0] = dfetch_cl_valid;
-  for(genvar i = 1; i < 8; i++) begin
-    assign mcm_dfetch_valid[i] = 2'b00;
-  end
-
-
   localparam int AXI_CLOCK_PERIOD = CLK_FREQ_MHZ[0][AXI_CLK_IDX] == 0 ? 0 : 1000000 / CLK_FREQ_MHZ[0][AXI_CLK_IDX];
   localparam int JTAG_CLOCK_PERIOD = 10*100;
   localparam int OVERLAY_CLOCK_PERIOD = 2*AXI_CLOCK_PERIOD;
+  // mtime restarts when the DUT resets its reference-clock domain, as well as
+  // on the tester reset.
+  logic aclint_ref_reset;
+  assign aclint_ref_reset = sys_reset[REF_CLK_IDX] | dut_reset[REF_CLK_IDX];
+
   sysmod #(
            .CLOCK_PERIOD_PS(AXI_CLOCK_PERIOD),
            .JTAG_CLOCK_PERIOD_PS(JTAG_CLOCK_PERIOD),
@@ -757,7 +767,7 @@ end
                      .clk(dut_clk[AXI_CLK_IDX]),
                      .reset(sys_reset[AXI_CLK_IDX]),
                      .aclint_ref_clk(dut_clk[REF_CLK_IDX]),
-                     .aclint_ref_reset(sys_reset[REF_CLK_IDX]),
+                     .aclint_ref_reset(aclint_ref_reset),
                      .dut_reset_req,
                      .dut_core_reset(dut_reset[CORE_CLK_IDX]),
                      .bootstrap,
@@ -767,6 +777,8 @@ end
                      .interrupt,
                      .aclint_ref_pulse(aclint_ref_pulse),
                      .aclint_time_sync(aclint_time_sync),
+                     .aclint_ctime_wr(aclint_ctime_wr),
+                     .aclint_ctime_wr_data(aclint_ctime_wr_data),
                      .terminate(sysmod_terminate),
                      `RV_TESTER_TRANSACTIONS_SYSMOD_SOURCE_PORTS(2, 0, 0)
                      );
@@ -847,12 +859,13 @@ end
                      .devict_cl_addr(devict_cl_addr[c]),
                      .flush_cl_valid(flush_cl_valid[c]),
                      .flush_cl_addr(flush_cl_addr[c]),
-                     .writeback_cl_valid(mcm_writeback_valid[c]),
+                     // Writebacks and dfetches carry no hart, so only cosim instance 0 gets them.
+                     .writeback_cl_valid(c == 0 ? writeback_cl_valid : 2'b00),
                      .writeback_cl_addr(writeback_cl_addr),
                      .writeback_cl_data(writeback_cl_data),
                      .writeback_cl_mask(writeback_cl_mask),
                      .writeback_cl_retained(writeback_cl_retained),
-                     .dfetch_cl_valid(mcm_dfetch_valid[c]),
+                     .dfetch_cl_valid(c == 0 ? dfetch_cl_valid : 2'b00),
                      .dfetch_cl_addr(dfetch_cl_addr),
  `else
                      .devict_cl_valid(),

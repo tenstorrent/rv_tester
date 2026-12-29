@@ -119,7 +119,7 @@ void rvfi::check() {
   // bridge_->report_metrics();
 }
 
-// Last message on this cosim's m_rvfi stream at cvm_done, so every earlier m_rvfi has arrived (RVDE-31810).
+// Last message on this cosim's m_rvfi stream at cvm_done, so every earlier m_rvfi has arrived.
 void rvfi::process(const rv_tester_transactions::cosim::m_drain<>& m_drain) {
   cvm::log(cvm::HIGH, "[RVFI] drained at cycle {}, stopping further rvfi processing\n", m_drain.cycle);
   terminated_ = true;
@@ -164,6 +164,14 @@ bool rvfi::patch_access(uint64_t addr) {
       return true;
   }
   return false;
+}
+
+// A patch entered from a conservative-mode vector instruction keeps that instruction's
+// tag, so its MCM reads (issued under vec_cmode_first_tag_) stay attached to the step.
+uint64_t rvfi::patch_trigger_tag(uint64_t order, uint64_t pc) const {
+  if (FLAGS_vec_cmode_tag_override && vec_cmode_ && (pc == vec_cmode_pc_addr_))
+    return vec_cmode_first_tag_;
+  return order;
 }
 
 void rvfi::process(const rv_tester_transactions::cosim::m_reset<>& m_reset) {
@@ -264,9 +272,9 @@ void rvfi::process(const rv_tester_transactions::cosim::m_rvfi<>& m_rvfi) {
   auto sysmod_loc = cvm::topology::get_from_hierarchy("TOP.PLATFORM.SYSMOD", 0);
   cvm::registry::messenger.signal(sysmod_loc, m_rvfi);
 
-  // RVDE-24355: Clean up conservative mode memory errors when vec_cmode_ is cleared
+  // Clean up conservative mode memory errors when vec_cmode_ is cleared
   if (!vec_cmode_ && !vec_cmode_mem_errors_.empty()) {
-    cvm::log(cvm::HIGH, "[RVDE-24355] Clearing vector conservative mode memory errors\n");
+    cvm::log(cvm::HIGH, "Clearing vector conservative mode memory errors\n");
     vec_cmode_mem_errors_.clear();
   }
 }
@@ -304,14 +312,14 @@ void rvfi::process(const rv_tester_transactions::cosim::m_trap<>& m_trap) {
         bridge_->set_patch_mode(ENTER_PATCH);
       patch_mode_ = true;
       if (FLAGS_patch_mode_tag_override)
-        patch_mode_first_tag_ = m_trap.order; // trigger tag (mc_excp.Tag), not a ucode tag
+        patch_mode_first_tag_ = patch_trigger_tag(m_trap.order, m_trap.pc_addr); // trigger tag (mc_excp.Tag), not a ucode tag
     } else if (FLAGS_vec_cmode_tag_override && ((ecause_ == CUSTOM_VEC_CMODE) || (ecause_ == CUSTOM_MC2_VEC_CMODE))) {
       if (!(vec_cmode_ && (m_trap.pc_addr == vec_cmode_pc_addr_))) {
-        vec_cmode_ = true;                   // RVTOOLS-3265, RVTOOLS-3479: Adjust tag for conservative mode vector instructions
+        vec_cmode_ = true;                   // Adjust tag for conservative mode vector instructions
         vec_cmode_first_tag_ = m_trap.order; // Capture the tag and use it for all activity related to the vector instruction
         vec_cmode_pc_addr_ = m_trap.pc_addr;
       }
-      // RVDE-24355: Store memory error for conservative mode vector instruction
+      // Store memory error for conservative mode vector instruction
       if (mem_error_) {
         vec_cmode_mem_errors_[vec_cmode_first_tag_] = true;
       }
@@ -517,7 +525,7 @@ void rvfi::make_instr(const rv_tester_transactions::cosim::m_rvfi<>& m_rvfi, rv_
   cvm::log(cvm::HIGH, "CLOCK={}: HW: ucode={} first_uop={} last_uop={} rvfi.mode={} instr.priv={} priv_change={} set_pmode={} clr_pmode={} patch_={} disasm={}\n", m_rvfi.cycle,
            m_rvfi.ucode, m_rvfi.first_uop, m_rvfi.last_uop, m_rvfi.mode, m_rvfi.priv, m_rvfi.priv_change, m_rvfi.set_pmode, m_rvfi.clr_pmode, static_cast<int>(patch_mode_), instr.disasm);
 
-  // RVDE-17736: Manage fetch/evict signaling for ncio region
+  // Manage fetch/evict signaling for ncio region
   // Using branch tag as a marker for when the previous fetch stops supplying instruction bytes
   // and we need a new fetch performed non-speculatively
   if (((ncio_fetches_.size() != 0) || ncio_mem_transition_) && m_rvfi.last_uop) {
@@ -561,7 +569,7 @@ void rvfi::make_instr(const rv_tester_transactions::cosim::m_rvfi<>& m_rvfi, rv_
         // Preserve the trigger tag captured at the patch trap (ecause 60); only
         // fall back to this ucode record for a pure ucode-initiated patch entry.
         if (!patch_mode_first_tag_)
-          patch_mode_first_tag_ = m_rvfi.order;
+          patch_mode_first_tag_ = patch_trigger_tag(m_rvfi.order, m_rvfi.pc_rdata);
         instr.tag = patch_mode_first_tag_;
       }
     }
@@ -604,7 +612,7 @@ void rvfi::make_instr(const rv_tester_transactions::cosim::m_rvfi<>& m_rvfi, rv_
       // Preserve the trigger tag captured at the patch trap (ecause 60); only
       // fall back to this ucode record for a pure ucode-initiated patch entry.
       if (FLAGS_patch_mode_tag_override && !patch_mode_first_tag_)
-        patch_mode_first_tag_ = m_rvfi.order;
+        patch_mode_first_tag_ = patch_trigger_tag(m_rvfi.order, m_rvfi.pc_rdata);
     }
     instr.priv = m_rvfi.mode;
     if (instr.ucode && (m_rvfi.mode != priv_)) {
@@ -724,17 +732,18 @@ void rvfi::make_instr(const rv_tester_transactions::cosim::m_rvfi<>& m_rvfi, rv_
   instr.mem_read.pa = m_rvfi.mem_paddr;
   instr.mem_read.data = m_rvfi.mem_rdata;
   instr.mem_read.size = log2(m_rvfi.mem_rmask + 1);
-  // RVDE-24355: Check if this instruction tag has a stored conservative mode memory error
+  // Check if this instruction tag has a stored conservative mode memory error
   bool vec_cmode_mem_error = false;
   if (vec_cmode_mem_errors_.find(instr.tag) != vec_cmode_mem_errors_.end()) {
     vec_cmode_mem_error = vec_cmode_mem_errors_[instr.tag];
   }
   instr.mem_read.error = m_rvfi.mem_error || mem_error_ || vec_cmode_mem_error;
   instr.mem_read.attr = m_rvfi.mem_attr;
+  instr.mem_read.pa_valid = m_rvfi.mem_pa_valid;
   instr.mem_read.page4kX = m_rvfi.mem_page4kX;
   instr.mem_read.page4kX_attr = m_rvfi.mem_page4kX_attr;
 
-  // RVDE-24355: Track memory errors during conservative mode (for any UOP, not just vector-looking ones)
+  // Track memory errors during conservative mode (for any UOP, not just vector-looking ones)
   if ((m_rvfi.mem_error || mem_error_) && vec_cmode_) {
     // Store memory error for the conservative mode tag (this will be applied to the final UOP sent to whisper)
     vec_cmode_mem_errors_[vec_cmode_first_tag_] = true;
@@ -747,6 +756,7 @@ void rvfi::make_instr(const rv_tester_transactions::cosim::m_rvfi<>& m_rvfi, rv_
   instr.mem_write.data = m_rvfi.mem_wdata;
   instr.mem_write.size = log2(m_rvfi.mem_wmask + 1);
   instr.mem_write.attr = m_rvfi.mem_attr;
+  instr.mem_write.pa_valid = m_rvfi.mem_pa_valid;
   instr.mem_write.page4kX = m_rvfi.mem_page4kX;
   instr.mem_write.page4kX_attr = m_rvfi.mem_page4kX_attr;
   instr.mem_write.error = m_rvfi.mem_error || mem_error_ || vec_cmode_mem_error;
@@ -875,10 +885,10 @@ void rvfi::print_instr_resource(const rv_instr_t& instr, std::string resource_st
     dut_log += fmt::format(" (flags:{:#x})", instr.flags);
 
   if (instr.mem_write.valid)
-    dut_log += fmt::format(" [{:#x}:{:#x}:{}{}]", instr.mem_write.va, instr.mem_write.pa, mem_attr_to_string(instr.mem_write.attr), instr.mem_write.error ? ":ras/bus_error" : "");
+    dut_log += fmt::format(" [{:#x}:{:#x}:{}{}]", instr.mem_write.va, instr.mem_write.pa, instr.mem_write.pa_valid ? mem_attr_to_string(instr.mem_write.attr) : "pa_invalid", instr.mem_write.error ? ":ras/bus_error" : "");
 
   if (instr.mem_read.valid)
-    dut_log += fmt::format(" [{:#x}:{:#x}:{}{}]", instr.mem_read.va, instr.mem_read.pa, mem_attr_to_string(instr.mem_read.attr), instr.mem_read.error ? ":ras/bus_error" : "");
+    dut_log += fmt::format(" [{:#x}:{:#x}:{}{}]", instr.mem_read.va, instr.mem_read.pa, instr.mem_read.pa_valid ? mem_attr_to_string(instr.mem_read.attr) : "pa_invalid", instr.mem_read.error ? ":ras/bus_error" : "");
 
   if (instr.trap_valid)
     dut_log += fmt::format(" {}(trap)", instr.pc.error ? "[ras/bus_error] " : "");
@@ -887,7 +897,7 @@ void rvfi::print_instr_resource(const rv_instr_t& instr, std::string resource_st
     dut_log += fmt::format(" (nmi: {})", nmi_to_string.count(static_cast<nmi>(instr.ncause)) ? nmi_to_string.at(static_cast<nmi>(instr.ncause)) : std::to_string(instr.ncause));
 
   if (instr.intr)
-    dut_log += fmt::format(" (interrupt: {})", (instr.icause != 0 || !intr_virt_mode_) ? intr_name((instr.icause + static_cast<int>(intr_virt_mode_))) : std::to_string(instr.icause));
+    dut_log += fmt::format(" (interrupt: {})", (instr.icause != 0 || !intr_virt_mode_) ? intr_name(intr_mip_bit(instr.icause, intr_virt_mode_)) : std::to_string(instr.icause));
 
   if (instr.excp)
     dut_log += fmt::format(" (exception: {})", excp_name(instr.ecause));

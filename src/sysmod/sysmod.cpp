@@ -228,7 +228,7 @@ void sysmod::configure() {
             cvm::log(cvm::HIGH, "[sysmod] write: src={} addr={:#x}, data={}\n", source, w.addr, d);
             transactor::write_t w_pkt;
             w_pkt = w;
-            w_pkt.addr = w.addr & ~FLAGS_pa_mask; // STEE : RVDE-24052
+            w_pkt.addr = w.addr & ~FLAGS_pa_mask; // STEE
             cvm::registry::messenger.signal<device::write_t>(this->loc_, {w_pkt, source});
           }
         });
@@ -473,7 +473,6 @@ void sysmod::reset() {
 void sysmod::set_secure_region(std::string region) {
   if (region == "")
     return;
-  stee = true;
   std::vector<std::string> secure_region = cosim_util::split_string(region, ":");
   secure_region_start_ = std::stoull(secure_region.at(0), nullptr, 0);
   secure_region_end_ = std::stoull(secure_region.at(1), nullptr, 0);
@@ -635,9 +634,26 @@ void sysmod::compose() {
             [&](clint::sw_t s) { return this->sw_interrupt(s); });
 
       } else if (type == "aclint") {
-        // Core CTIME MMR target for the mtime time-broadcast (AXI master write
-        // on MTIME/TIMESYNC writes). Owned by the cluster gflag aclint_ctime_addr.
-        device = std::make_unique<aclint>(tag, base, size, nharts, loc_, masters[FLAGS_sysmod_mmr_mst_idx], FLAGS_aclint_ctime_addr);
+        // CTIME MMR target of the mtime broadcast (AXI master write on an
+        // mtime write), from --aclint_ctime_addr.
+        auto timer = std::make_unique<aclint>(tag, base, size, nharts, loc_, masters[FLAGS_sysmod_mmr_mst_idx], FLAGS_aclint_ctime_addr);
+        // A CTIME address past the enabled harts has no hart behind it.
+        timer->setBroadcastHarts(FLAGS_num_harts);
+        // The model follows the hart CSR that selects its sync mode and tick:
+        // csrw arrives on m_rvfi, hardware updates on m_csri.
+        if (FLAGS_aclint_time_cfg_csr_addr != 0) {
+          for (unsigned h = 0; h < nharts; ++h) {
+            const auto cosim_loc = cvm::topology::get_from_type("COSIM", h);
+            cvm::registry::messenger.connect<rv_tester_transactions::cosim::m_rvfi<>>(
+                cosim_loc, [a = timer.get()](const rv_tester_transactions::cosim::m_rvfi<>& r) {
+                  if (r.csr_valid && !r.trap)
+                    a->trackCsrWrite(r.hart, r.csr_addr, r.csr_wmask, r.csr_wdata);
+                });
+            cvm::registry::messenger.connect<rv_tester_transactions::cosim::m_csri<>>(
+                cosim_loc, [a = timer.get()](const rv_tester_transactions::cosim::m_csri<>& c) { a->trackCsrWrite(c.hart, c.addr, c.mask, c.data); });
+          }
+        }
+        device = std::move(timer);
         // MTIP is generated in SV (sysmod.sv aclint model), not via the C++
         // timer_interrupt messenger path, so no clint::timer_t connect here.
       } else if (type == "mmr_txn_router") {
@@ -699,10 +715,7 @@ void sysmod::compose() {
 
 device*
 sysmod::dev(uint64_t addr) {
-  if (stee) {
-    if (addr & FLAGS_pa_mask)
-      addr = addr & ~FLAGS_pa_mask;
-  }
+  addr &= ~FLAGS_pa_mask;
   if (auto* d = find_device([addr](const device& d) { return d.has_addr(addr); }))
     return d;
   cvm::log(cvm::ERROR, "[sysmod] Address not mapped: {:#x}\n", addr);

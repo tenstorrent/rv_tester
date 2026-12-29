@@ -133,6 +133,8 @@ void rv_tester_signal_handler(int signum) {
   rv_tester_safe_write(")\n");
   rv_tester_dump_backtrace_safe();
 
+  std::fflush(nullptr);
+
   if (signum > 0 && signum < NSIG && rv_tester_prev_actionable(rv_tester_prev_action[signum])) {
     // Restore and re-raise so the previous (e.g. VCS) handler runs. The signal
     // is masked while we are in here; it is delivered to the restored handler
@@ -147,7 +149,7 @@ void rv_tester_signal_handler(int signum) {
 
 // std::terminate handler for uncaught C++ exceptions.
 void rv_tester_terminate_handler() {
-  std::fflush(stdout);
+  std::fflush(nullptr);
   std::fprintf(stderr, "\n[rv_tester] FATAL: std::terminate called");
   if (std::exception_ptr eptr = std::current_exception()) {
     try {

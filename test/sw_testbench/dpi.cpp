@@ -97,6 +97,13 @@ extern "C" void get_2c_stimulus(uint8_t reset, uint32_t order) {
   write_rvfi(!reset, order, 1, 0, insn, pc, 0, 0);
 }
 
+extern "C" void get_16c_stimulus(uint8_t reset, uint32_t order) {
+  static uint64_t pc = 0x80000000;
+  static uint32_t insn = 0x6f;
+  for (uint32_t h = 0; h < 16; ++h)
+    write_rvfi(!reset, order, h, 0, insn, pc, 0, 0);
+}
+
 extern "C" void get_8c_stimulus(uint8_t reset, uint32_t order) {
   struct Hart {
     std::vector<Retire> program;

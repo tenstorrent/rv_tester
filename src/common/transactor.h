@@ -68,6 +68,8 @@ public:
     axi_attr_t attr{};
     // fault-sim only: override the derived AxSIZE (0 = derive from length).
     uint8_t size_override = 0;
+    // axi_sw slave accept clock of the device-window access this request forwards (0 = none); see +axi_sw_mst_sync.
+    uint64_t accept_clock = 0;
   };
 
   transactor(cvm::topology::loc_t loc, const std::string& tag)

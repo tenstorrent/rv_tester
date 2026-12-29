@@ -41,7 +41,8 @@ void nmi_sequence::configure() {
 }
 
 nmi_sequence::~nmi_sequence() {
-  if (FLAGS_metrics)
+  // Only reported when the sequence is enabled; +nmi_rand_en enables it with +nmi=off
+  if (FLAGS_metrics && (FLAGS_nmi_rand_en || FLAGS_nmi != "off"))
     cvm::log(cvm::NONE, "INFO_PASS_METRIC:{{\"hart{}_nmi_toggled_count\": \"{}\"}}\n", id_, nmi_count_);
 }
 

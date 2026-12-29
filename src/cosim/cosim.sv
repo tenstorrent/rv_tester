@@ -544,7 +544,7 @@ module cosim
   //
   //---------------------------------------------------------------------------------
   // Compute MMR addresses from device_address_map plusargs (same arithmetic as generate_device_addr in device_address_map.cpp).
-  // RVDE-30748: sample the plusargs once in the reset branch instead of issuing blocking DPI reads every cycle in the else
+  // Sample the plusargs once in the reset branch instead of issuing blocking DPI reads every cycle in the else
   // branch. The per-cycle reads dominated emulation runtime (DPI synchronization), so they are latched while in reset and
   // held in mb/pls/mds/mcs/mm/dm_id/ax_id for the steady-state arithmetic below.
   logic [PA_WIDTH-1:0] mmr_base;
@@ -875,7 +875,7 @@ end
   assign m_disable_checkss[0].data.location    = location;
   assign m_disable_checkss[0].data.cycle       = clocks;
 
-  // Drain marker on the rising edge of cvm_done (RVDE-31810); see rv_tester_transactions.yml.
+  // Drain marker on the rising edge of cvm_done; see rv_tester_transactions.yml.
   logic cvm_done_d1;
   always @(posedge clk) cvm_done_d1 <= cvm_done;
   assign m_drains[0].valid         = RVFI_EN & rvfi_enabled & cvm_done & ~cvm_done_d1;
@@ -984,6 +984,7 @@ end
     assign m_rvfis[n].data.mem_addr    = rvfi[n].mem_addr;
     assign m_rvfis[n].data.mem_paddr   = rvfi[n].mem_paddr;
     assign m_rvfis[n].data.mem_error   = rvfi[n].mem_error;
+    assign m_rvfis[n].data.mem_pa_valid = rvfi[n].mem_pa_valid;
     assign m_rvfis[n].data.mem_rmask   = rvfi[n].mem_rmask;
     assign m_rvfis[n].data.mem_rdata   = rvfi[n].mem_rdata;
     assign m_rvfis[n].data.mem_wmask   = rvfi[n].mem_wmask;
@@ -1336,6 +1337,7 @@ end
     assign m_mcmi_bypasss[n].data.amo_op = mcmi_bypass[n].amo_op;
     assign m_mcmi_bypasss[n].data.amo_cas_fail = mcmi_bypass[n].amo_cas_fail;
     assign m_mcmi_bypasss[n].data.attr = mcmi_bypass[n].attr;
+    assign m_mcmi_bypasss[n].data.error = mcmi_bypass[n].error;
     //-------------------------------------------------------------------------------------------
     // End-Of-Test logic:  memory write to designated address
     //    - will cause a save-state event (force-steps=1 if NO instrs being retired currently

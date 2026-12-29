@@ -150,6 +150,7 @@ typedef struct mem_s {
   bool page4kX;
   uint32_t page4kX_attr;
   bool error;
+  bool pa_valid = true;
   uint8_t field;
   uint8_t elem_idx;
   bool splat;
@@ -180,6 +181,7 @@ typedef struct mem_cl_s {
   std::bitset<512> data;
   uint64_t mask;
   bool error;
+  bool dropped = false;
 
   mem_cl_s() {
     clear();

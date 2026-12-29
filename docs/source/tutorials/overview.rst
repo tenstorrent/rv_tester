@@ -57,7 +57,9 @@ The main components are:
   platform-supplied frequency table (``NUM_CLK_PROFILES``, ``CLK_PROFILE_FREQ_MHZ``),
   external-clock support, and cold/warm reset sequencing across clock domains.
   ``+clk_profile=N`` selects every clock from row N of the table, and ``+dyn_clk_switch``
-  rotates through the profiles.
+  rotates through the profiles every ``+freq_switch_ncycles`` TB cycles.
+  ``+dyn_clk_switch_profile`` picks the order: 0 ascending (default), 1 a random other profile
+  on each switch, drawn from ``+seed``, 2 descending.
 - **Lifecycle & DPI bring-up** — Parses plusargs, seeds randomization, builds and tears down the
   C++ object registry, and orders DPI initialization against reset so the C++ side is ready
   before the core leaves reset.

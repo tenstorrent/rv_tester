@@ -79,6 +79,7 @@ private:
   void enter_debug_mode(rv_instr_t& instr);
   void exit_debug_mode(rv_instr_t& instr);
   bool patch_access(uint64_t addr);
+  uint64_t patch_trigger_tag(uint64_t order, uint64_t pc) const;
   bool is_ncio(uint32_t mem_attr);
   bool check_axi_error(uint64_t addr);
 
@@ -108,7 +109,7 @@ private:
   std::unordered_map<uint64_t, uint64_t> vec_cmode_tags_;
   uint64_t vec_cmode_pc_addr_ = 0;
 
-  // RVDE-24355: Track memory errors during vector conservative mode
+  // Track memory errors during vector conservative mode
   std::unordered_map<uint64_t, bool> vec_cmode_mem_errors_;
 
   bool patch_mode_ = false;

@@ -140,7 +140,7 @@ public:
     auto it = memmap_.find(tag);
     if (it == memmap_.end()) {
       // Log once per missing tag; this is called per retired instruction on
-      // hot paths and repeated logging floods the test log (RVBBL-6555).
+      // hot paths and repeated logging floods the test log.
       static std::set<std::string> warned;
       if (warned.insert(tag).second)
         cvm::log(cvm::MEDIUM, "\tResynch: No entry found for {} in memmap\n", tag);
@@ -157,7 +157,7 @@ public:
   }
   // Match any entry whose tag starts with `prefix`. Needed because
   // chips/dv/cluster_memmap.json names per-cluster entries (e.g. aclint_cl0..15)
-  // rather than a single "aclint"/"clint" tag (RVBBL-6555).
+  // rather than a single "aclint"/"clint" tag.
   bool in_range_prefix(const std::string& prefix, const uint64_t& pa) {
     for (auto it = memmap_.lower_bound(prefix);
          it != memmap_.end() && it->first.compare(0, prefix.size(), prefix) == 0; ++it) {

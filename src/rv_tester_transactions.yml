@@ -236,6 +236,9 @@ cosim:
             mem_error:
                 qualify: "{data}.mem_rmask != '0 || {data}.mem_wmask != '0"
                 width: 1
+            mem_pa_valid:
+                qualify: "{data}.mem_rmask != '0 || {data}.mem_wmask != '0"
+                width: 1
             opcode_modified:
                 width: 1
             init_jalr_seen:
@@ -385,6 +388,8 @@ cosim:
             amo_cas_fail:
                 width: 1
             cbo:
+                width: 1
+            error:
                 width: 1
             attr:
                 width: 32
@@ -599,7 +604,7 @@ cosim:
             haltreq:
                 width: 1
 
-    # Drain marker (RVDE-31810): one per cosim instance when the TB reaches cvm_done. Listed last so
+    # Drain marker: one per cosim instance when the TB reaches cvm_done. Listed last so
     # every same-cycle message precedes it; once seen, everything earlier on the stream has arrived.
     m_drain:
         domain: 1

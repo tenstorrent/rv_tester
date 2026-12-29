@@ -308,13 +308,11 @@ eam_verdict eam::on_addr(const axi::a_t& a) {
     return v;
   }
 
-  // Every write kills overlapping reservations of other harts. A non-exclusive
-  // write also kills an overlapping reservation of the same hart. An exclusive
-  // write leaves its own entry for the match below, which clears it either way.
-  invalidate_overlaps(a);
-
-  if (!a.lock)
+  // A non-exclusive write kills overlapping reservations of all harts, its own included.
+  if (!a.lock) {
+    invalidate_overlaps(a);
     return v;
+  }
 
   // Exclusive write: only its own hart's entry can grant success.
   eam_entry& e = t_[index(hart)];
@@ -335,6 +333,8 @@ eam_verdict eam::on_addr(const axi::a_t& a) {
 
   v.override_resp = true;
   if (pass) {
+    // A squashed exclusive write does not update memory and must leave other harts' reservations intact; otherwise concurrent retry loops on one line starve each other.
+    invalidate_overlaps(a);
     v.resp = axi::RESP_EXOKAY;
     cvm::log(cvm::HIGH, "[eam] exclusive write pass: entry={}, hart={}, id={}, addr={:#x}\n",
              index(hart), hart, a.id, a.addr);
