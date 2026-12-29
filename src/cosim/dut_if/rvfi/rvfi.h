@@ -109,7 +109,7 @@ private:
   std::unordered_map<uint64_t, uint64_t> vec_cmode_tags_;
   uint64_t vec_cmode_pc_addr_ = 0;
 
-  // RVDE-24355: Track memory errors during vector conservative mode
+  // Track memory errors during vector conservative mode
   std::unordered_map<uint64_t, bool> vec_cmode_mem_errors_;
 
   bool patch_mode_ = false;

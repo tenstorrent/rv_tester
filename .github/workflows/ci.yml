@@ -31,6 +31,7 @@ jobs:
       - name: Static checks
         run: |
           (! git grep DECLARE_ -- '**.c' '**.cpp') || (echo "Error - DECLARE statements must be in header files"; exit 1)
+          (! git grep -nE '\b(RVDE|RVTOOLS|RVBBL)-[0-9]+') || (echo "Error - internal Jira keys must not appear in the tree"; exit 1)
           python3 scripts/plusarg_lint.py
           git ls-files '*.cpp' '*.cc' '*.h' '*.hpp' | xargs clang-format --Werror --dry-run --verbose
       - name: clang-tidy

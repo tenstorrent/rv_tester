@@ -422,7 +422,7 @@ module rv_tester
       if (rv_tester_reset || (rvt_reload && $test$plusargs("whisper_loadfrom"))) begin
         $display("[RVTESTER]: new test");
         _ = rv_tester_init();
-        /* RVDE-31919 CVM_REGISTRY_SET_SCOPE
+        /* CVM_REGISTRY_SET_SCOPE
         * The macro makes zEMI3 insert a 3-state cvm_registry_set_scope service state machine as the first machine in <inst>tester, shifting every other one down a slot.
         * That retiming makes the always block miss the one-cycle deposited rv_tester_reset pulse → reset branch never runs → registry never built → hang at cycle ~11-12 with core_no_fetch stuck high.
         */

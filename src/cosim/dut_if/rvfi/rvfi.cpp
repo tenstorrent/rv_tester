@@ -119,7 +119,7 @@ void rvfi::check() {
   // bridge_->report_metrics();
 }
 
-// Last message on this cosim's m_rvfi stream at cvm_done, so every earlier m_rvfi has arrived (RVDE-31810).
+// Last message on this cosim's m_rvfi stream at cvm_done, so every earlier m_rvfi has arrived.
 void rvfi::process(const rv_tester_transactions::cosim::m_drain<>& m_drain) {
   cvm::log(cvm::HIGH, "[RVFI] drained at cycle {}, stopping further rvfi processing\n", m_drain.cycle);
   terminated_ = true;
@@ -272,9 +272,9 @@ void rvfi::process(const rv_tester_transactions::cosim::m_rvfi<>& m_rvfi) {
   auto sysmod_loc = cvm::topology::get_from_hierarchy("TOP.PLATFORM.SYSMOD", 0);
   cvm::registry::messenger.signal(sysmod_loc, m_rvfi);
 
-  // RVDE-24355: Clean up conservative mode memory errors when vec_cmode_ is cleared
+  // Clean up conservative mode memory errors when vec_cmode_ is cleared
   if (!vec_cmode_ && !vec_cmode_mem_errors_.empty()) {
-    cvm::log(cvm::HIGH, "[RVDE-24355] Clearing vector conservative mode memory errors\n");
+    cvm::log(cvm::HIGH, "Clearing vector conservative mode memory errors\n");
     vec_cmode_mem_errors_.clear();
   }
 }
@@ -315,11 +315,11 @@ void rvfi::process(const rv_tester_transactions::cosim::m_trap<>& m_trap) {
         patch_mode_first_tag_ = patch_trigger_tag(m_trap.order, m_trap.pc_addr); // trigger tag (mc_excp.Tag), not a ucode tag
     } else if (FLAGS_vec_cmode_tag_override && ((ecause_ == CUSTOM_VEC_CMODE) || (ecause_ == CUSTOM_MC2_VEC_CMODE))) {
       if (!(vec_cmode_ && (m_trap.pc_addr == vec_cmode_pc_addr_))) {
-        vec_cmode_ = true;                   // RVTOOLS-3265, RVTOOLS-3479: Adjust tag for conservative mode vector instructions
+        vec_cmode_ = true;                   // Adjust tag for conservative mode vector instructions
         vec_cmode_first_tag_ = m_trap.order; // Capture the tag and use it for all activity related to the vector instruction
         vec_cmode_pc_addr_ = m_trap.pc_addr;
       }
-      // RVDE-24355: Store memory error for conservative mode vector instruction
+      // Store memory error for conservative mode vector instruction
       if (mem_error_) {
         vec_cmode_mem_errors_[vec_cmode_first_tag_] = true;
       }
@@ -525,7 +525,7 @@ void rvfi::make_instr(const rv_tester_transactions::cosim::m_rvfi<>& m_rvfi, rv_
   cvm::log(cvm::HIGH, "CLOCK={}: HW: ucode={} first_uop={} last_uop={} rvfi.mode={} instr.priv={} priv_change={} set_pmode={} clr_pmode={} patch_={} disasm={}\n", m_rvfi.cycle,
            m_rvfi.ucode, m_rvfi.first_uop, m_rvfi.last_uop, m_rvfi.mode, m_rvfi.priv, m_rvfi.priv_change, m_rvfi.set_pmode, m_rvfi.clr_pmode, static_cast<int>(patch_mode_), instr.disasm);
 
-  // RVDE-17736: Manage fetch/evict signaling for ncio region
+  // Manage fetch/evict signaling for ncio region
   // Using branch tag as a marker for when the previous fetch stops supplying instruction bytes
   // and we need a new fetch performed non-speculatively
   if (((ncio_fetches_.size() != 0) || ncio_mem_transition_) && m_rvfi.last_uop) {
@@ -732,7 +732,7 @@ void rvfi::make_instr(const rv_tester_transactions::cosim::m_rvfi<>& m_rvfi, rv_
   instr.mem_read.pa = m_rvfi.mem_paddr;
   instr.mem_read.data = m_rvfi.mem_rdata;
   instr.mem_read.size = log2(m_rvfi.mem_rmask + 1);
-  // RVDE-24355: Check if this instruction tag has a stored conservative mode memory error
+  // Check if this instruction tag has a stored conservative mode memory error
   bool vec_cmode_mem_error = false;
   if (vec_cmode_mem_errors_.find(instr.tag) != vec_cmode_mem_errors_.end()) {
     vec_cmode_mem_error = vec_cmode_mem_errors_[instr.tag];
@@ -743,7 +743,7 @@ void rvfi::make_instr(const rv_tester_transactions::cosim::m_rvfi<>& m_rvfi, rv_
   instr.mem_read.page4kX = m_rvfi.mem_page4kX;
   instr.mem_read.page4kX_attr = m_rvfi.mem_page4kX_attr;
 
-  // RVDE-24355: Track memory errors during conservative mode (for any UOP, not just vector-looking ones)
+  // Track memory errors during conservative mode (for any UOP, not just vector-looking ones)
   if ((m_rvfi.mem_error || mem_error_) && vec_cmode_) {
     // Store memory error for the conservative mode tag (this will be applied to the final UOP sent to whisper)
     vec_cmode_mem_errors_[vec_cmode_first_tag_] = true;

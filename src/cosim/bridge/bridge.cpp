@@ -148,25 +148,25 @@ bridge::bridge(int num_harts, int xlen, int vlen, cvm::topology::loc_t loc, unsi
 
   cosim_resynch_csr_defaults = {
 
-      //"htval","mtval2", // RVDE-10043
-      //"mtinst","htinst", // RVDE-10005
+      //"htval","mtval2",
+      //"mtinst","htinst",
       "sstatus",
       "mstatus",
       "hstatus",
       "mie",
       "hie",
       "vsie",
-      "sie",   // RVDE-11840
-      "vxsat", // Vectors RVDE-17338
-      "vcsr",  // Vectors RVDE-17338
-      "vxrm",  // Vectors RVDE-17338
+      "sie",
+      "vxsat", // Vectors
+      "vcsr",  // Vectors
+      "vxrm",  // Vectors
       "srmcfg",
       "tselect",
       "tdata1",
       "tdata2",
       "tdata3",
       "mcontext",
-      "tinfo", // Unimplemented: RVDE-7518, RVTOOLS-3124
+      "tinfo", // Unimplemented
       "fflags",
       "fcsr", // Unimplemented
       "menvcfg",
@@ -190,7 +190,7 @@ bridge::bridge(int num_harts, int xlen, int vlen, cvm::topology::loc_t loc, unsi
       "vstopei", // Permanent: Interrupts
       "mtopi",
       "stopi",
-      "vstopi", // RVTOOLS-3189
+      "vstopi",
       "hpmcounter",
       "mcycle",
       "minstret",
@@ -208,7 +208,7 @@ bridge::bridge(int num_harts, int xlen, int vlen, cvm::topology::loc_t loc, unsi
       "hstateen2",
       "hstateen3", // Smstateen CSRs
       "seed",
-      "mhpmevent", // TODO: re-enable when RVDE-22160 is fixed, mhpmeventx.OF bit is implicitly udpated in ms
+      "mhpmevent", // TODO: re-enable once fixed; mhpmeventx.OF bit is implicitly udpated in ms
       "scountovf",
   };
 
@@ -948,7 +948,7 @@ void bridge::update_dut_state(hart_id_t hart, rv_instr_t& d) {
         skip_update_insn = true;
       }
     }
-    // RVDE-27405 disable insn_check for:
+    // Disable insn_check for:
     // 1: custom vlzero excp 39 occurence - RTL issues a NOP
     // 2: whole register loads and stores during VL=0 for immediate next vlzero exception instruction, RTL again send a NOP
     bool vec_reg_whole_reg = false;
@@ -974,7 +974,7 @@ void bridge::update_dut_state(hart_id_t hart, rv_instr_t& d) {
         if ((cvm::registry::messenger.call<whisperClient<uint64_t>::whisperPeekCsrRPC>(cvm::topology::get_from_hierarchy("TOP.PLATFORM.WHISPER_CLIENT", 0), hart, vl.address, data, mask, poke_mask, read_mask, valid)) && FLAGS_whisper_client_check)
           vl_val = data & mask;
         if (vl_val == 0)
-          print(cvm::MEDIUM, "Warning: DUT didn't enter excp 39 when VL=0 for vector non-whole length ld/st instruction\n"); // Temporarily set to warning until RVDE-27405 is fixed
+          print(cvm::MEDIUM, "Warning: DUT didn't enter excp 39 when VL=0 for vector non-whole length ld/st instruction\n"); // Temporarily set to warning until the DUT behaviour is fixed
       }
     }
   }
@@ -1757,7 +1757,7 @@ void bridge::update_whisper_state(hart_id_t hart, whisper_state_t& w, bool dut_i
   zicbom_ = false;
   if (((w.opcode & 0x7fff) == 0x200f) && (((w.opcode >> 20) & 0xfff) <= 2)) { // cbo - inval, clean , flush
     zicbom_ = true;
-    if (!FLAGS_mcm && (w.opcode >> 20 == 0)) { // cbo.inval and no mcm RVDE-18801
+    if (!FLAGS_mcm && (w.opcode >> 20 == 0)) { // cbo.inval and no mcm
       if (dut_mem_pa_valid)
         cvm::registry::messenger.signal<cbo_inval_nomcm_s>(cvm::topology::get_from_hierarchy("TOP.PLATFORM.SYSMOD", 0), cbo_inval_nomcm_s(dut_mem_pa));
       else
@@ -2538,7 +2538,7 @@ bool bridge::resynch_on_instr(const hart_id_t& hart, const std::string& instr, c
 
 bool bridge::clint_read(const uint64_t& pa) {
   // Prefix match: cluster memmaps use per-cluster tags (aclint_cl0..15), not
-  // a single "clint"/"aclint" entry, so exact-tag lookup never matched (RVBBL-6555).
+  // a single "clint"/"aclint" entry, so exact-tag lookup never matched.
   return memmap::instance().in_range_prefix("aclint", pa) ||
          memmap::instance().in_range_prefix("clint", pa);
 }
@@ -3139,7 +3139,7 @@ void bridge::process_dut_interrupt(hart_id_t hart, rv_intr_t& i) {
   }
 
   // ================================================================================================================
-  // RVTOOLS-4557: These interrupts when asserted from a HW source cannot be cleared by software write(CSRRW/CSRRC)
+  // These interrupts when asserted from a HW source cannot be cleared by software write(CSRRW/CSRRC)
   // They will be cleared by MMR writes.
   // Thus any CSRRW/CSRRC to MIP needs to be poked to whisper
   std::bitset<64> non_std_intr = 0;
