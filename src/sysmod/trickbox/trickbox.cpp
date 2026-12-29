@@ -33,6 +33,8 @@ trickbox::trickbox(const std::string& tag, uint64_t addr, unsigned, cvm::topolog
   subdevices_.emplace_back(sub);
   sub = new eam_helper("eam_helper", addr + 0x92000, 1, loc);
   subdevices_.emplace_back(sub);
+  sub = new trigger_points("trigger_points", addr + trigger_points::OFFSET, loc);
+  subdevices_.emplace_back(sub);
   sub = new post_si_pcietc_helper("post_si_pcietc_helper", addr + 0x1000000, 1, loc);
   subdevices_.emplace_back(sub);
 }

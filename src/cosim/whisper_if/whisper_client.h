@@ -32,9 +32,18 @@ public:
     std::string disasm;
     uint64_t virt_addr;
     uint64_t phys_addr;
-    bool is_fetch;
+    bool is_fetch = false;
+    unsigned priv = 3;
+    bool virt = false;
+    bool is_pte = false;
     iss_select_s() {}
     iss_select_s(AddrType c, const std::string d, uint64_t v, uint64_t p) { init(c, d, v, p); }
+    iss_select_s(AddrType c, const std::string d, uint64_t v, uint64_t p, unsigned pm, bool vm, bool pte = false) {
+      init(c, d, v, p);
+      priv = pm;
+      virt = vm;
+      is_pte = pte;
+    }
     void init(AddrType c, const std::string d, uint64_t v, uint64_t p) {
       type = c;
       disasm = d;
@@ -52,7 +61,9 @@ public:
     int num_free_steps = 0;
     int remaining_steps = 5000;
     bool done = false;
-    bool in_trap = false;
+    unsigned trap_depth = 0;
+    bool trap_seen = false;
+    uint64_t mhartid = 0;
     std::vector<iss_select_s> ld;
     std::vector<iss_select_s> st;
     std::vector<iss_select_s> pc;
@@ -104,6 +115,7 @@ public:
   // getter and setter to access class variable through procedure calls
   //
   std::vector<iss_select_s> get_iss_select(uint32_t hart = 0) { return rand_addrs_map_[hart].rand_addrs; }
+  uint64_t get_iss_select_mhartid(uint32_t hart = 0) { return rand_addrs_map_[hart].mhartid; }
 
   static bool constructSystem(std::shared_ptr<WdRiscv::Session<URV>>&, std::shared_ptr<WdRiscv::System<URV>>&, WdRiscv::Args&, uint16_t ncores, bool standalone, std::string logfile = "");
   static std::string overrideWhisperJson(bool standalone);
@@ -112,6 +124,8 @@ public:
   int whisperStandalone();
   int processStandaloneInfo();
   void collectRands(HartInfo&);
+  void loadIssSelectExcludes();
+  bool issSelectExcluded(uint64_t virt_addr, uint64_t phys_addr) const;
   bool whisperStep(int hart, uint64_t time, uint64_t instrTag, uint64_t& pc, uint32_t& instruction, unsigned& changeCount, std::string& disasm, uint32_t& privMode, uint32_t& fpFlags, bool& hasTrap, bool& hasStop, bool& isLoad, bool& isCancelled, bool& valid);
   bool whisperSimpleStep(int hart, uint64_t& pc, uint32_t& instruction, unsigned& changeCount);
   bool whisperChange(int hart, uint32_t& resource, uint64_t& addr, uint64_t& value, bool& valid);
@@ -178,11 +192,13 @@ private:
   cvm::topology::loc_t loc_;
   uint32_t ncores_ = 0;
   std::unordered_map<uint32_t, HartInfo> rand_addrs_map_;
+  std::vector<std::pair<uint64_t, uint64_t>> iss_select_exclude_;
   uint64_t secure_region_start_ = 0, secure_region_end_ = 0;
   std::vector<uint64_t> dummy;
 
 public:
   CVM_MESSENGER_procedure_call(iss_select_rand_RPC, std::vector<iss_select_s>(uint32_t));
+  CVM_MESSENGER_procedure_call(iss_select_mhartid_RPC, uint64_t(uint32_t));
   CVM_MESSENGER_procedure_call(whisperConnectRPC, int(void));
   CVM_MESSENGER_procedure_call(whisperConnectedRPC, bool(void));
   CVM_MESSENGER_procedure_call(whisperStepRPC, bool(int, uint64_t, uint64_t, uint64_t&, uint32_t&, unsigned&, std::string&, uint32_t&, uint32_t&, bool&, bool&, bool&, bool&, bool&));

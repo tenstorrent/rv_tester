@@ -17,6 +17,7 @@
 #include "trickbox/uc_helper.h"
 #include "trickbox/debugger.h"
 #include "trickbox/debug_req_vld.h"
+#include "trickbox/trigger_points.h"
 #include "cvm/topology.hpp"
 #include "rv_tester_structs.h"
 #include "sysmod_params.hpp"
@@ -58,6 +59,7 @@ public:
   void load_csr_mmr_boot(uint64_t dut);
   void load_io(const std::string& io);
   void store_dm_rand();
+  void store_trigger_points();
 
   void add_device(std::shared_ptr<device> d);
 
