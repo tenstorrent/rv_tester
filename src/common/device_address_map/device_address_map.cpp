@@ -95,10 +95,15 @@ std::optional<imsic_file_target_t> decode_imsic_addr(uint64_t addr, uint64_t ign
   const uint64_t window_span = uint64_t{1} << cluster_id_start_bit;
   const uint64_t core_id_mask = (uint64_t{1} << (cluster_id_start_bit - core_id_start_bit)) - 1;
 
+  // AIA places the guest interrupt files of a hart in consecutive 4-KiB pages after its supervisor-level file.
+  constexpr uint32_t imsic_file_page_shift = 12;
+  const uint64_t core_offset_mask = (uint64_t{1} << core_id_start_bit) - 1;
   for (const bool machine : {true, false}) {
     const uint64_t file_base = machine ? generate_imsic_m_addr(0, 0) : generate_imsic_s_addr(0, 0);
-    if (addr >= file_base && addr - file_base < window_span)
-      return imsic_file_target_t{static_cast<uint32_t>(((addr - file_base) >> core_id_start_bit) & core_id_mask), machine};
+    if (addr >= file_base && addr - file_base < window_span) {
+      const uint32_t guest_file = machine ? 0 : static_cast<uint32_t>(((addr - file_base) & core_offset_mask) >> imsic_file_page_shift);
+      return imsic_file_target_t{static_cast<uint32_t>(((addr - file_base) >> core_id_start_bit) & core_id_mask), machine, guest_file};
+    }
   }
   return std::nullopt;
 }

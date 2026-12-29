@@ -77,7 +77,7 @@ private:
   void process_amo(mem_t& read);
   static bool bypass_pokes_cache(const mem_t& m);
   cvm::topology::loc_t imsic_bypass_destination(const imsic_file_target_t& target) const;
-  void issue_bypass(hart_id_t hart, mem_t& m);
+  void issue_bypass(hart_id_t hart, mem_t& m, uint64_t store_data);
   void amo_modify_write_data(amo_op op, uint64_t& read_data, uint64_t& write_data, uint8_t size);
   void process_ncio_fetches(const rv_tester_transactions::cosim::m_rvfi<>& m_rvfi);
 

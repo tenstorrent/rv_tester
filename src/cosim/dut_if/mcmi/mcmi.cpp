@@ -355,7 +355,7 @@ cvm::topology::loc_t mcmi::imsic_bypass_destination(const imsic_file_target_t& t
   return cvm::topology::get_from_hierarchy("TOP.PLATFORM.COSIM", target.core_id);
 }
 
-void mcmi::issue_bypass(hart_id_t hart, mem_t& m) {
+void mcmi::issue_bypass(hart_id_t hart, mem_t& m, uint64_t store_data) {
   const auto target = decode_imsic_addr(m.pa, FLAGS_pa_mask);
   if (!target) {
     bridge_->process_dut_mcm_bypass(hart, m, bypass_pokes_cache(m));
@@ -377,9 +377,9 @@ void mcmi::issue_bypass(hart_id_t hart, mem_t& m) {
            m.cycle, m.pa, target->core_id, target->machine ? "M" : "S");
   // The destination bridge snapshots its interrupt state around the poke, so
   // the bracket relies on the immediate dispatch of messenger.signal.
-  cvm::registry::messenger.signal(destination, bridge::imsic_bypass_bracket{bridge::imsic_bypass_bracket::phase_e::capture, m.cycle});
+  cvm::registry::messenger.signal(destination, bridge::imsic_bypass_bracket{bridge::imsic_bypass_bracket::phase_e::capture, m.cycle, m.pa, store_data});
   bridge_->process_dut_mcm_bypass(hart, m, bypass_pokes_cache(m));
-  cvm::registry::messenger.signal(destination, bridge::imsic_bypass_bracket{bridge::imsic_bypass_bracket::phase_e::evaluate, m.cycle});
+  cvm::registry::messenger.signal(destination, bridge::imsic_bypass_bracket{bridge::imsic_bypass_bracket::phase_e::evaluate, m.cycle, m.pa, store_data});
 }
 
 void mcmi::process(const rv_tester_transactions::cosim::m_mcmi_bypass<>& m_mcmi_bypass) {
@@ -427,7 +427,7 @@ void mcmi::process(const rv_tester_transactions::cosim::m_mcmi_bypass<>& m_mcmi_
           sc_bypass_.emplace(m.tag, m);
           return;
         }
-        issue_bypass(m_mcmi_bypass.hart, m);
+        issue_bypass(m_mcmi_bypass.hart, m, m.data);
       },
       [&](uint64_t start_addr, size_t size, const std::bitset<256>& data_vec, const std::string&) {
         // Split access
@@ -436,7 +436,8 @@ void mcmi::process(const rv_tester_transactions::cosim::m_mcmi_bypass<>& m_mcmi_
         m.data_vec = data_vec;
         m.v_ext = m_mcmi_bypass.v_ext;
         m.elem_idx = m_mcmi_bypass.elem_idx;
-        issue_bypass(m_mcmi_bypass.hart, m);
+        // A split access carries its data in data_vec only.
+        issue_bypass(m_mcmi_bypass.hart, m, extract_bits_as_bitset(data_vec, 64, 0).to_ullong());
       });
 }
 

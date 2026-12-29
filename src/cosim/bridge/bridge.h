@@ -7,6 +7,7 @@
 #include <chrono>
 #include <algorithm>
 #include <array>
+#include <optional>
 #include <iomanip>
 #include <vector>
 #include <map>
@@ -45,6 +46,8 @@ public:
     };
     phase_e phase = phase_e::capture;
     uint64_t cycle = 0;
+    uint64_t pa = 0;
+    uint64_t data = 0;
   };
 
   bridge(int num_harts, int xlen, int vlen, cvm::topology::loc_t loc, unsigned id);
@@ -213,6 +216,11 @@ private:
   void release_imsic_bypass_hold(const mem_t& m);
   void release_imsic_bypass_hold_on_take(uint64_t cycle, uint64_t cause);
   std::string imsic_bypass_hold_age(size_t cause, uint64_t cycle) const;
+  void arm_imsic_guest_bypass(hart_id_t hart, uint64_t cycle, uint64_t pa, uint64_t data);
+  void release_imsic_guest_bypass(hart_id_t hart, const mem_t& m);
+  std::optional<uint32_t> imsic_guest_file_of_hart(hart_id_t hart, uint64_t cycle, uint64_t pa);
+  std::bitset<64> imsic_guest_bypass_in_flight(uint64_t cycle);
+  bool imsic_guest_bypass_resynch(hart_id_t hart, uint32_t csr_addr, bool virt, uint64_t dut_val, uint64_t iss_val, uint64_t cycle);
   void poke_non_standard_interrupt(hart_id_t hart, uint64_t cycle, std::bitset<64> non_std_mip_bits, bool intr_during_ucode);
   bool check_and_defer_interrupt(hart_id_t hart, uint64_t time, std::bitset<64> mip, bool intr_during_ucode = false);
   void check_interrupt(hart_id_t hart, uint64_t cycle, bool& taken, uint64_t& cause, bool& virt_mode);
@@ -490,6 +498,24 @@ private:
   uint64_t imsic_bypass_hold_armed_count_ = 0;
   uint64_t imsic_bypass_hold_msi_release_count_ = 0;
   uint64_t imsic_bypass_hold_taken_release_count_ = 0;
+  // Guest-file bypasses applied to Whisper whose MSI the DUT has not yet received,
+  // counted per guest file (hgeip bit position).
+  std::array<uint32_t, 64> imsic_guest_bypass_pending_{};
+  std::array<imsic_bypass_hold_origin_t, 64> imsic_guest_bypass_origin_{};
+  uint64_t imsic_guest_bypass_armed_count_ = 0;
+  uint64_t imsic_guest_bypass_msi_release_count_ = 0;
+  uint64_t imsic_guest_bypass_expired_count_ = 0;
+  uint64_t imsic_guest_bypass_resynch_count_ = 0;
+  // MSIs to a guest file that arrived with no bypass in flight. The bypass
+  // report of the same store can follow one, and is then not ahead of the DUT.
+  struct imsic_guest_msi_t {
+    uint32_t guest_file = 0;
+    uint32_t data = 0;
+    uint64_t cycle = 0;
+    uint64_t retire = 0;
+  };
+  std::vector<imsic_guest_msi_t> imsic_guest_msi_ahead_;
+  uint64_t imsic_guest_bypass_msi_ahead_count_ = 0;
   std::bitset<64> trap_restored_mip_ = 0;
   std::bitset<64> trap_withheld_mip_ = 0;
   bool trap_restore_at_patch_exit_ = false;

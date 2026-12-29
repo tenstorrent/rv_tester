@@ -37,6 +37,8 @@ uint64_t generate_imsic_s_addr(uint32_t cluster_id, uint32_t core_id);
 struct imsic_file_target_t {
   uint32_t core_id;
   bool machine;
+  // Guest interrupt file number within the hart's supervisor-level window; 0 is the supervisor file.
+  uint32_t guest_file = 0;
 };
 
 // True when the IMSIC plusargs describe a layout that decode_imsic_addr can resolve.
