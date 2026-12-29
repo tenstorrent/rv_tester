@@ -170,4 +170,7 @@ public:
   cvm::topology::loc_t loc() const { return loc_; }
 
   bool has_addr(uint64_t val) const { return val >= addr_ && (val < (addr_ + size_)); }
+
+  // True for a device that re-injects accesses into the DUT and waits for its response.
+  virtual bool is_rerouted() const { return false; }
 };

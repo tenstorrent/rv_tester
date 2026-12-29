@@ -150,6 +150,12 @@ void sysmod::configure() {
   cvm::registry::messenger.procedure<sysmod_get_boot_addr>(loc_, [this]() -> uint64_t {
     return this->dev("boot")->addr();
   });
+  // The physical-address mask is removed unconditionally, matching the routing in the read and write handlers.
+  cvm::registry::messenger.procedure<sysmod_is_rerouted>(loc_, [this](uint64_t addr) -> bool {
+    const uint64_t physical_addr = addr & ~FLAGS_pa_mask;
+    const device* owner = find_device([physical_addr](const device& d) { return d.has_addr(physical_addr); });
+    return owner != nullptr && owner->is_rerouted();
+  });
 
   cvm::registry::messenger.connect<rv_tester_transactions::sysmod::tick<>>(
       loc_,

@@ -20,6 +20,7 @@ public:
   mmr_txn_router(const std::string& tag, uint64_t addr, size_t size, cvm::topology::loc_t loc, cvm::topology::loc_t axi_mst_loc);
 
   void configure() override;
+  bool is_rerouted() const override { return true; }
 
 private:
   // Attribute randomisation for rerouted requests (see +rg_attr_* plusargs).
