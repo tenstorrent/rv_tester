@@ -215,7 +215,7 @@ private:
   std::string imsic_bypass_hold_age(size_t cause, uint64_t cycle) const;
   void poke_non_standard_interrupt(hart_id_t hart, uint64_t cycle, std::bitset<64> non_std_mip_bits, bool intr_during_ucode);
   bool check_and_defer_interrupt(hart_id_t hart, uint64_t time, std::bitset<64> mip, bool intr_during_ucode = false);
-  void defer_unseen_timer_interrupt(hart_id_t hart, uint64_t cycle, bool intr_during_ucode = false);
+  void defer_unseen_interrupt(hart_id_t hart, uint64_t cycle, bool intr_during_ucode = false);
   void check_interrupt(hart_id_t hart, uint64_t cycle, bool& taken, uint64_t& cause, bool& virt_mode);
   void defer_interrupt(hart_id_t hart, uint64_t time, uint64_t mip);
   void defer_nmi(hart_id_t hart, uint64_t time, uint64_t nmi);
