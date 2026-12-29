@@ -19,6 +19,7 @@ public:
   virtual void process_dut_mcm_insert(hart_id_t hart, mem_t& m) = 0;
   virtual void process_dut_mcm_bypass(hart_id_t hart, mem_t& m, bool cache) = 0;
   virtual void process_dut_mcm_write(hart_id_t hart, mem_cl_t& m) = 0;
+  virtual void process_dut_mcm_write_undo(hart_id_t hart, const mem_cl_t& m) = 0;
   virtual void process_dut_mcm_ifetch(hart_id_t hart, mem_t& m) = 0;
   virtual void process_dut_mcm_ievict(hart_id_t hart, mem_t& m) = 0;
   virtual void enter_debug_mode(rv_debug_t& d) = 0;

@@ -455,6 +455,13 @@ void mcmi::process(const rv_tester_transactions::cosim::m_mcmi_write<>& m_mcmi_w
   m.data = m_mcmi_write.data;
   m.error = m_mcmi_write.error;
   m.dropped = m_mcmi_write.error;
+  m.provisional = m_mcmi_write.provisional;
+  m.write_id = m_mcmi_write.write_id;
+
+  if (m_mcmi_write.undo) {
+    bridge_->process_dut_mcm_write_undo(m_mcmi_write.hart, m);
+    return;
+  }
 
   if (check_axi_error(m.pa & ~0x3f)) {
     m.error = 1;

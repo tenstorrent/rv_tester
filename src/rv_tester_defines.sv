@@ -192,6 +192,12 @@ package rv_tester_params;
     logic [7:0]                 elem_idx;
     logic                       splat;
     logic [7:0]                 elem_size;
+    // mcmi_write only. provisional: the DUT may still discard this write. undo: the
+    // DUT discarded the provisional write last reported with the same write_id and
+    // addr (mask and data are unused). A write_id may be reused once its write is final.
+    logic                       provisional;
+    logic                       undo;
+    logic [7:0]                 write_id;
   } mcmi_t;
 
   // --------------------------------------
