@@ -93,11 +93,11 @@ void mcmi::process(const rv_tester_transactions::cosim::m_trap<>& m_trap) {
       patch_hi_tag_ = 0;
     } else if ((ecause_ == CUSTOM_VEC_CMODE) || (ecause_ == CUSTOM_MC2_VEC_CMODE)) {
       if (!(vec_cmode_ && (m_trap.pc_addr == vec_cmode_pc_addr_))) {
-        vec_cmode_ = true;                   // RVTOOLS-3265, RVTOOLS-3479: Adjust tag for conservative mode vector instructions
+        vec_cmode_ = true;                   // Adjust tag for conservative mode vector instructions
         vec_cmode_first_tag_ = m_trap.order; // Capture the tag and use it for all activity related to the vector instruction
         vec_cmode_pc_addr_ = m_trap.pc_addr;
       }
-      // RVDE-24355: Store memory error for conservative mode vector instruction
+      // Store memory error for conservative mode vector instruction
       if (mem_error_) {
         vec_cmode_mem_errors_[vec_cmode_first_tag_] = true;
       }
@@ -139,7 +139,7 @@ void mcmi::process(const rv_tester_transactions::cosim::m_rvfi<>& m_rvfi) {
   if (!m_rvfi.last_uop)
     return;
 
-  // RVDE-17736: Close the ncio fetch window at instruction boundaries.
+  // Close the ncio fetch window at instruction boundaries.
   // ncio bytes are volatile, so any line fetched in a prior window but not
   // re-fetched in the current one must be evicted from whisper's snapshot.
   // Using branch_tag change as the marker that the previous fetch stops
@@ -158,9 +158,9 @@ void mcmi::process(const rv_tester_transactions::cosim::m_rvfi<>& m_rvfi) {
   if (!m_rvfi.trap)
     vec_cmode_ = false;
 
-  // RVDE-24355: Clean up conservative mode memory errors when vec_cmode_ is cleared
+  // Clean up conservative mode memory errors when vec_cmode_ is cleared
   if (!vec_cmode_ && !vec_cmode_mem_errors_.empty()) {
-    cvm::log(cvm::HIGH, "[RVDE-24355] Clearing vector conservative mode memory errors\n");
+    cvm::log(cvm::HIGH, "Clearing vector conservative mode memory errors\n");
     vec_cmode_mem_errors_.clear();
   }
 }
@@ -489,7 +489,7 @@ void mcmi::process(const rv_tester_transactions::cosim::m_mcmi_ifetch_resp<>& m_
   m = ifetch_reqs_.at(m_mcmi_ifetch_resp.order);
   m.cycle = m_mcmi_ifetch_resp.cycle;
 
-  // RVDE-17736: Manage fetch/evict signaling for ncio region
+  // Manage fetch/evict signaling for ncio region
   if (is_ncio(m.attr)) {
     auto it = std::find_if(ncio_fetches_.begin(), ncio_fetches_.end(), [&](const mem_t& fetch) { return fetch.pa == m.pa; });
     if (it == ncio_fetches_.end()) {
