@@ -221,6 +221,13 @@ private:
   std::optional<uint32_t> imsic_guest_file_of_hart(hart_id_t hart, uint64_t cycle, uint64_t pa);
   std::bitset<64> imsic_guest_bypass_in_flight(uint64_t cycle);
   bool imsic_guest_bypass_resynch(hart_id_t hart, uint32_t csr_addr, bool virt, uint64_t dut_val, uint64_t iss_val, uint64_t cycle);
+  bool imsic_file_write_of_hart(hart_id_t hart, uint64_t pa, uint64_t data, bool& machine) const;
+  bool imsic_file_identity_visible(hart_id_t hart, uint64_t cycle, bool machine, uint64_t pa, uint32_t identity, bool withdraw);
+  bool pair_imsic_file_bypass(hart_id_t hart, const imsic_bypass_bracket& bracket);
+  void track_imsic_file_bypass(hart_id_t hart, const imsic_bypass_bracket& bracket, bool withhold);
+  void release_imsic_file_bypass(hart_id_t hart, const mem_t& m);
+  void expire_imsic_file_bypass(hart_id_t hart, uint64_t cycle);
+  void expire_imsic_msi_ahead();
   void poke_non_standard_interrupt(hart_id_t hart, uint64_t cycle, std::bitset<64> non_std_mip_bits, bool intr_during_ucode);
   bool check_and_defer_interrupt(hart_id_t hart, uint64_t time, std::bitset<64> mip, bool intr_during_ucode = false);
   void check_interrupt(hart_id_t hart, uint64_t cycle, bool& taken, uint64_t& cause, bool& virt_mode);
@@ -506,16 +513,37 @@ private:
   uint64_t imsic_guest_bypass_msi_release_count_ = 0;
   uint64_t imsic_guest_bypass_expired_count_ = 0;
   uint64_t imsic_guest_bypass_resynch_count_ = 0;
-  // MSIs to a guest file that arrived with no bypass in flight. The bypass
+  // MSIs that arrived with no bypass in flight for their file. The bypass
   // report of the same store can follow one, and is then not ahead of the DUT.
-  struct imsic_guest_msi_t {
+  // Guest file 0 is the supervisor file; machine selects the machine file.
+  struct imsic_msi_ahead_t {
     uint32_t guest_file = 0;
     uint32_t data = 0;
     uint64_t cycle = 0;
     uint64_t retire = 0;
+    bool machine = false;
   };
-  std::vector<imsic_guest_msi_t> imsic_guest_msi_ahead_;
+  std::vector<imsic_msi_ahead_t> imsic_msi_ahead_;
   uint64_t imsic_guest_bypass_msi_ahead_count_ = 0;
+  // Bypasses to the machine or supervisor file whose MSI the DUT has not yet
+  // received. A claim takes the highest-priority pending identity, so an
+  // identity that only Whisper holds makes the two sides claim different ones.
+  // A withheld entry had its identity removed from the Whisper file again; the
+  // MSI poke is then the single point at which Whisper receives it.
+  struct imsic_file_bypass_t {
+    bool machine = false;
+    uint32_t identity = 0;
+    uint64_t pa = 0;
+    imsic_bypass_hold_origin_t origin{};
+    bool withheld = false;
+  };
+  std::vector<imsic_file_bypass_t> imsic_file_bypass_;
+  bool imsic_file_bypass_visible_before_ = false;
+  uint64_t imsic_file_bypass_tracked_count_ = 0;
+  uint64_t imsic_file_bypass_withheld_count_ = 0;
+  uint64_t imsic_file_bypass_msi_release_count_ = 0;
+  uint64_t imsic_file_bypass_expired_count_ = 0;
+  uint64_t imsic_file_bypass_msi_ahead_count_ = 0;
   std::bitset<64> trap_restored_mip_ = 0;
   std::bitset<64> trap_withheld_mip_ = 0;
   bool trap_restore_at_patch_exit_ = false;
