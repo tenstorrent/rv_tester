@@ -1512,16 +1512,17 @@ void bridge::post_step_interrupt_check(hart_id_t hart, const rv_instr_t& d, cons
   }
 
   // A cause raised during the trap ucode is selectable by the DUT only once the
-  // ucode has retired, and an op picked ahead of that selection retires first.
-  // While Whisper would take such a cause and the DUT mip shows it pending, it
-  // stays deferred with its age: the next DUT interrupt undefers it and
-  // max_pend_intr_age bounds the wait, as for a cause raised after this retire.
+  // ucode has retired and the DUT mip shows it, which can be reported after this
+  // post-step; an op picked ahead of that selection retires first. While Whisper
+  // would take such a cause it stays deferred with its age, as a cause raised
+  // after this retire: the next DUT interrupt or xRET undefers it, and
+  // max_pend_intr_age bounds the wait once the DUT mip shows it pending.
   bool hold_ucode_intr = false;
   if (intr_partially_deferred_ && intr_during_ucode_.any()) {
     bool w_intr = false, w_virt_mode = false;
     uint64_t w_cause = 0;
     check_interrupt(hart, d.cycle, w_intr, w_cause, w_virt_mode);
-    hold_ucode_intr = w_intr && w_cause < 64 && intr_during_ucode_.test(w_cause) && dut_mip_.test(w_cause);
+    hold_ucode_intr = w_intr && w_cause < 64 && intr_during_ucode_.test(w_cause);
     if (hold_ucode_intr)
       bridge_log(cvm::MEDIUM, "<{}> Whisper cause {} raised during trap ucode, kept deferred until the DUT takes an interrupt\n", d.cycle, intr_name(w_cause));
   }
