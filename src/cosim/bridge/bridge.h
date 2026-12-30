@@ -409,6 +409,8 @@ private:
 
   std::unordered_map<uint32_t, uint32_t> whisper_mip_age_, whisper_mip_clr_age_, dut_mip_age_, dut_mip_clr_age_;
   std::bitset<64> tmp_mip_prev_, tmp_mip_latest_;
+  std::bitset<64> mip_before_csr_step_;
+  bool check_mip_after_csr_step_ = false;
 
   bool prev_resync_excp_defer_intr_ = 0;
   uint64_t pre_csr_defermip_ = 0;

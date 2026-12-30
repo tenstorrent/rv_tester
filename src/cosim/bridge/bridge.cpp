@@ -701,21 +701,16 @@ void bridge::process_dut_instr_retire(hart_id_t hart, rv_instr_t& d) {
   if (patch_mode_ == NO_PATCH || ((patch_mode_ == EXIT_PATCH))) {
     if (patch_mode_ == EXIT_PATCH)
       pre_step_patch_exit_trap_select(hart, d);
-    uint32_t csr_addr = 0;
-    const bool is_csr_instr = cosim_util::is_csr_opcode(d.opcode, csr_addr);
-    std::bitset<64> mip_before_step;
-    if (is_csr_instr)
-      peek_mip(hart, d.cycle, mip_before_step);
     auto stime = std::chrono::high_resolution_clock::now();
     step(hart, w);
     step_++;
     auto etime = std::chrono::high_resolution_clock::now();
     whisper_time_ = whisper_time_ + (duration_cast<std::chrono::microseconds>(etime - stime).count());
     // Interrupts raised by a hart's own CSR write must be taken without deferral
-    if (is_csr_instr) {
+    if (check_mip_after_csr_step_) {
       std::bitset<64> mip_after_step;
       peek_mip(hart, d.cycle, mip_after_step);
-      const std::bitset<64> mip_changed_by_csr = mip_before_step ^ mip_after_step;
+      const std::bitset<64> mip_changed_by_csr = mip_before_csr_step_ ^ mip_after_step;
       tmp_mip_latest_ = (tmp_mip_latest_ & ~mip_changed_by_csr) | (mip_after_step & mip_changed_by_csr);
     }
   }
@@ -1249,6 +1244,7 @@ void bridge::pre_step_nmi_check(hart_id_t hart, const rv_instr_t& d, whisper_sta
 
 void bridge::pre_step_interrupt_process(hart_id_t hart, const rv_instr_t& d) {
   ++retire_count_;
+  check_mip_after_csr_step_ = false;
   // Set mip ages for resynch cases
   if (prev_hw_mip_ != hw_mip_)
     hw_mip_age_ = 0;
@@ -1342,6 +1338,11 @@ void bridge::pre_step_interrupt_process(hart_id_t hart, const rv_instr_t& d) {
   // Update last_step_mip_ for next step
   last_step_mip_ = tmp_mip_latest_;
   mip_changed_since_last_step_.reset();
+
+  uint32_t csr_addr = 0;
+  check_mip_after_csr_step_ = cosim_util::is_csr_opcode(d.opcode, csr_addr);
+  if (check_mip_after_csr_step_)
+    peek_mip(hart, d.cycle, mip_before_csr_step_);
 }
 
 // A cause the DUT mip shows pending now, or showed until a few retires ago. The
