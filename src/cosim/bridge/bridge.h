@@ -215,8 +215,9 @@ private:
   void process_imsic_msi(hart_id_t hart, const mem_t& m);
   void release_imsic_bypass_hold(const mem_t& m);
   void release_imsic_bypass_hold_on_take(uint64_t cycle, uint64_t cause);
+  std::bitset<64> imsic_bypass_hold_awaiting_msi() const;
   std::string imsic_bypass_hold_age(size_t cause, uint64_t cycle) const;
-  void arm_imsic_guest_bypass(hart_id_t hart, uint64_t cycle, uint64_t pa, uint64_t data);
+  std::optional<uint32_t> arm_imsic_guest_bypass(hart_id_t hart, uint64_t cycle, uint64_t pa, uint64_t data);
   void release_imsic_guest_bypass(hart_id_t hart, const mem_t& m);
   std::optional<uint32_t> imsic_guest_file_of_hart(hart_id_t hart, uint64_t cycle, uint64_t pa);
   std::bitset<64> imsic_guest_bypass_in_flight(uint64_t cycle);
@@ -224,7 +225,7 @@ private:
   bool imsic_file_write_of_hart(hart_id_t hart, uint64_t pa, uint64_t data, bool& machine) const;
   bool imsic_file_identity_visible(hart_id_t hart, uint64_t cycle, bool machine, uint64_t pa, uint32_t identity, bool withdraw);
   bool pair_imsic_file_bypass(hart_id_t hart, const imsic_bypass_bracket& bracket);
-  void track_imsic_file_bypass(hart_id_t hart, const imsic_bypass_bracket& bracket, bool withhold);
+  void track_imsic_file_bypass(hart_id_t hart, const imsic_bypass_bracket& bracket, std::bitset<64> raised);
   void release_imsic_file_bypass(hart_id_t hart, const mem_t& m);
   void expire_imsic_file_bypass(hart_id_t hart, uint64_t cycle);
   void expire_imsic_msi_ahead();
@@ -509,6 +510,9 @@ private:
   // counted per guest file (hgeip bit position).
   std::array<uint32_t, 64> imsic_guest_bypass_pending_{};
   std::array<imsic_bypass_hold_origin_t, 64> imsic_guest_bypass_origin_{};
+  // Causes whose hold was armed by the in-flight writes to each guest file. The
+  // MSI of a write to another file does not show the DUT these causes.
+  std::array<std::bitset<64>, 64> imsic_guest_bypass_held_{};
   uint64_t imsic_guest_bypass_armed_count_ = 0;
   uint64_t imsic_guest_bypass_msi_release_count_ = 0;
   uint64_t imsic_guest_bypass_expired_count_ = 0;
@@ -536,6 +540,9 @@ private:
     uint64_t pa = 0;
     imsic_bypass_hold_origin_t origin{};
     bool withheld = false;
+    // Causes whose hold this write armed: only its own MSI shows the DUT the
+    // identity that raised them.
+    std::bitset<64> held{};
   };
   std::vector<imsic_file_bypass_t> imsic_file_bypass_;
   bool imsic_file_bypass_visible_before_ = false;

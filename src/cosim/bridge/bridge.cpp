@@ -287,8 +287,10 @@ void bridge::reset(bool rebuild_whisper) {
   csr_init();
   // The MSI of an interrupt-file write in flight at a reset is not reported.
   imsic_guest_bypass_pending_.fill(0);
+  imsic_guest_bypass_held_.fill(std::bitset<64>{});
   imsic_msi_ahead_.clear();
   imsic_file_bypass_.clear();
+  imsic_bypass_held_mip_.reset();
 
   // Parse plusargs and store in containers
   cosim_resynch_excp_addr_ = parser::parse_input(FLAGS_cosim_resynch_excp_addr, parser::type_tag<parser::pair_map<uint64_t, uint64_t>>{});
@@ -3310,9 +3312,11 @@ void bridge::poke_non_standard_interrupt(hart_id_t hart, uint64_t cycle, std::bi
 
 void bridge::process_dut_imsic_msi(hart_id_t hart, mem_t& m) {
   msi_.push_back(m);
-  release_imsic_bypass_hold(m);
+  // The in-flight records are closed first: the hold release reads from them
+  // whether this MSI delivered the write that armed a held cause.
   release_imsic_guest_bypass(hart, m);
   release_imsic_file_bypass(hart, m);
+  release_imsic_bypass_hold(m);
   process_imsic_msi(hart, m);
 }
 
@@ -3327,7 +3331,7 @@ void bridge::process_imsic_bypass_bracket(hart_id_t hart, const imsic_bypass_bra
   }
 
   ++imsic_bypass_bracket_count_;
-  arm_imsic_guest_bypass(hart, bracket.cycle, bracket.pa, bracket.data);
+  const auto guest_in_flight = arm_imsic_guest_bypass(hart, bracket.cycle, bracket.pa, bracket.data);
   const bool delivered = pair_imsic_file_bypass(hart, bracket);
   std::bitset<64> w_mip;
   bool w_seip;
@@ -3351,6 +3355,8 @@ void bridge::process_imsic_bypass_bracket(hart_id_t hart, const imsic_bypass_bra
   }
   imsic_bypass_held_mip_ |= raised;
   imsic_bypass_hold_armed_count_ += raised.count();
+  if (guest_in_flight)
+    imsic_guest_bypass_held_[*guest_in_flight] |= raised;
   if (raised.any())
     bridge_log(cvm::MEDIUM, "<{}> IMSIC bypass: holding {:#x} until MSI delivery\n", bracket.cycle, raised.to_ullong());
 
@@ -3368,21 +3374,28 @@ void bridge::process_imsic_bypass_bracket(hart_id_t hart, const imsic_bypass_bra
   // other identity to claim. A write that raises none is hidden behind a pending
   // cause or a disabled delivery, where a claim can take another identity.
   if (!delivered)
-    track_imsic_file_bypass(hart, bracket, raised.none());
+    track_imsic_file_bypass(hart, bracket, raised);
 }
 
+// A file drives the causes of its own level only: the machine file MEI, the
+// supervisor file SEI, a guest file VSEI and SGEI. Within a level, the MSI of
+// another write does not show the DUT the identity that raised a held cause,
+// so a cause armed by a write still in flight stays held.
 void bridge::release_imsic_bypass_hold(const mem_t& m) {
   if (imsic_bypass_held_mip_.none())
     return;
 
   const std::bitset<64> m_file_causes = std::bitset<64>{}.set(MEI);
-  const std::bitset<64> s_file_causes = std::bitset<64>{}.set(SEI).set(VSEI).set(SGEI);
+  const std::bitset<64> s_file_causes = std::bitset<64>{}.set(SEI);
+  const std::bitset<64> guest_file_causes = std::bitset<64>{}.set(VSEI).set(SGEI);
   const auto target = decode_imsic_addr(m.pa, FLAGS_pa_mask);
-  std::bitset<64> file_causes = m_file_causes | s_file_causes;
-  if (target)
-    file_causes = target->machine ? m_file_causes : s_file_causes;
+  std::bitset<64> file_causes = m_file_causes | s_file_causes | guest_file_causes;
+  if (target && target->machine)
+    file_causes = m_file_causes;
+  else if (target)
+    file_causes = target->guest_file == 0 ? s_file_causes : guest_file_causes;
 
-  const std::bitset<64> released = imsic_bypass_held_mip_ & file_causes;
+  const std::bitset<64> released = imsic_bypass_held_mip_ & file_causes & ~imsic_bypass_hold_awaiting_msi();
   if (released.none())
     return;
   imsic_bypass_held_mip_ &= ~released;
@@ -3403,14 +3416,28 @@ std::string bridge::imsic_bypass_hold_age(size_t cause, uint64_t cycle) const {
   return fmt::format("{} cycles, {} retires", static_cast<int64_t>(cycle) - static_cast<int64_t>(origin.cycle), retire_count_ - origin.retire);
 }
 
-// Reached with a cause still held only when the MSI arrived ahead of the
-// issuer's Comp bypass, so the MSI release did not run for it.
+// Reached with a cause still held when the DUT has it pending from another
+// identity while the arming write is in flight, or when the MSI arrived ahead
+// of the issuer's Comp bypass, so that no MSI release ran for it.
 void bridge::release_imsic_bypass_hold_on_take(uint64_t cycle, uint64_t cause) {
   if (cause >= 64 || !imsic_bypass_held_mip_.test(cause))
     return;
   imsic_bypass_held_mip_.reset(cause);
+  for (auto& bypass : imsic_file_bypass_)
+    bypass.held.reset(cause);
+  for (auto& held : imsic_guest_bypass_held_)
+    held.reset(cause);
   ++imsic_bypass_hold_taken_release_count_;
   bridge_log(cvm::MEDIUM, "<{}> IMSIC bypass: held {} released because the DUT took it, not by MSI delivery, after {}\n", cycle, intr_name(cause), imsic_bypass_hold_age(cause, cycle));
+}
+
+std::bitset<64> bridge::imsic_bypass_hold_awaiting_msi() const {
+  std::bitset<64> awaiting;
+  for (const auto& bypass : imsic_file_bypass_)
+    awaiting |= bypass.held;
+  for (const auto& held : imsic_guest_bypass_held_)
+    awaiting |= held;
+  return awaiting;
 }
 
 // A guest-file write changes no mip bit unless hgeie or hstatus.VGEIN selects
@@ -3430,11 +3457,12 @@ std::optional<uint32_t> bridge::imsic_guest_file_of_hart(hart_id_t hart, uint64_
 // then not ahead of the DUT and no later MSI would close the window, so a
 // bypass that matches a recent unpaired MSI to the same file is not armed.
 // The origin is that of the oldest entry: a later write cannot extend an entry
-// that no MSI will release.
-void bridge::arm_imsic_guest_bypass(hart_id_t hart, uint64_t cycle, uint64_t pa, uint64_t data) {
+// that no MSI will release. The guest file is returned for a write counted in
+// flight, whose MSI is the one that shows the DUT a cause it raises.
+std::optional<uint32_t> bridge::arm_imsic_guest_bypass(hart_id_t hart, uint64_t cycle, uint64_t pa, uint64_t data) {
   const auto file = imsic_guest_file_of_hart(hart, cycle, pa);
   if (!file)
-    return;
+    return std::nullopt;
   const uint32_t guest_file = *file;
   imsic_guest_bypass_in_flight(cycle);
   const auto ahead = std::find_if(imsic_msi_ahead_.begin(), imsic_msi_ahead_.end(), [guest_file, data](const imsic_msi_ahead_t& msi) {
@@ -3445,13 +3473,14 @@ void bridge::arm_imsic_guest_bypass(hart_id_t hart, uint64_t cycle, uint64_t pa,
     bridge_log(cvm::MEDIUM, "<{}> IMSIC bypass: guest file {} write already delivered by MSI {} cycles, {} retires earlier, not in flight [pa={:#x} data={:#x}]\n", cycle,
                guest_file, static_cast<int64_t>(cycle) - static_cast<int64_t>(ahead->cycle), retire_count_ - ahead->retire, pa, data);
     imsic_msi_ahead_.erase(ahead);
-    return;
+    return std::nullopt;
   }
   if (imsic_guest_bypass_pending_[guest_file]++ == 0)
     imsic_guest_bypass_origin_[guest_file] = {cycle, retire_count_};
   ++imsic_guest_bypass_armed_count_;
   bridge_log(cvm::MEDIUM, "<{}> IMSIC bypass: guest file {} write in flight until MSI delivery [pa={:#x} pending={}]\n", cycle, guest_file, pa,
              imsic_guest_bypass_pending_[guest_file]);
+  return guest_file;
 }
 
 void bridge::release_imsic_guest_bypass(hart_id_t hart, const mem_t& m) {
@@ -3465,7 +3494,10 @@ void bridge::release_imsic_guest_bypass(hart_id_t hart, const mem_t& m) {
     bridge_log(cvm::MEDIUM, "<{}> IMSIC MSI: guest file {} write with no bypass in flight\n", m.cycle, guest_file);
     return;
   }
-  --imsic_guest_bypass_pending_[guest_file];
+  // The writes to a guest file are tracked as a count, so the causes they hold
+  // are given up at the MSI that leaves none in flight.
+  if (--imsic_guest_bypass_pending_[guest_file] == 0)
+    imsic_guest_bypass_held_[guest_file].reset();
   ++imsic_guest_bypass_msi_release_count_;
   const auto& origin = imsic_guest_bypass_origin_[guest_file];
   bridge_log(cvm::MEDIUM, "<{}> IMSIC MSI: guest file {} write delivered after {} cycles, {} retires [pending={}]\n", m.cycle, guest_file,
@@ -3488,6 +3520,7 @@ std::bitset<64> bridge::imsic_guest_bypass_in_flight(uint64_t cycle) {
                  static_cast<int64_t>(cycle) - static_cast<int64_t>(origin.cycle), retire_count_ - origin.retire);
       imsic_guest_bypass_pending_[guest_file] = 0;
       ++imsic_guest_bypass_expired_count_;
+      imsic_guest_bypass_held_[guest_file].reset();
       continue;
     }
     in_flight.set(guest_file);
@@ -3618,13 +3651,13 @@ bool bridge::pair_imsic_file_bypass(hart_id_t hart, const imsic_bypass_bracket& 
 // DUT is withdrawn when no hold covers it, and the MSI poke sets it pending at
 // the point the DUT receives it. An identity visible before the bypass, or
 // hidden by its enable bit or the threshold, gains no claimable state from it.
-void bridge::track_imsic_file_bypass(hart_id_t hart, const imsic_bypass_bracket& bracket, bool withhold) {
+void bridge::track_imsic_file_bypass(hart_id_t hart, const imsic_bypass_bracket& bracket, std::bitset<64> raised) {
   bool machine = false;
   if (!imsic_file_write_of_hart(hart, bracket.pa, bracket.data, machine))
     return;
   const uint32_t identity = static_cast<uint32_t>(bracket.data);
-  const bool withheld = withhold && !imsic_file_bypass_visible_before_ && imsic_file_identity_visible(hart, bracket.cycle, machine, bracket.pa, identity, true);
-  imsic_file_bypass_.push_back({machine, identity, bracket.pa, {bracket.cycle, retire_count_}, withheld});
+  const bool withheld = raised.none() && !imsic_file_bypass_visible_before_ && imsic_file_identity_visible(hart, bracket.cycle, machine, bracket.pa, identity, true);
+  imsic_file_bypass_.push_back({machine, identity, bracket.pa, {bracket.cycle, retire_count_}, withheld, raised});
   ++imsic_file_bypass_tracked_count_;
   if (withheld)
     ++imsic_file_bypass_withheld_count_;
@@ -3738,7 +3771,11 @@ void bridge::check_mip_change(std::bitset<64>& mip_prev, std::bitset<64> mip_new
     if (seip_new != seip_prev)
       mip_changed_since_last_step_.set(SEI);
     if (seip_new == seip_prev) {
-      whisper_mip_age_.erase(SEI);
+      // While a bypass holds SEI, the DUT pin still trails the rise that the
+      // bypass made in Whisper, whatever other write this poke delivered. The
+      // age of that rise runs on to the release of the hold or to the threshold.
+      if (!imsic_bypass_held_mip_.test(SEI))
+        whisper_mip_age_.erase(SEI);
       whisper_mip_clr_age_.erase(SEI);
     } else if (seip_new) {
       whisper_mip_age_[SEI] = 1;
