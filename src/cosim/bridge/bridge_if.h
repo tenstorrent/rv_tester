@@ -182,6 +182,8 @@ typedef struct mem_cl_s {
   uint64_t mask;
   bool error;
   bool dropped = false;
+  bool provisional = false; // the DUT may still discard this write
+  uint8_t write_id = 0;     // pairs a provisional write with its undo
 
   mem_cl_s() {
     clear();

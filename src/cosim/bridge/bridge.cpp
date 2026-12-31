@@ -2941,8 +2941,11 @@ void bridge::process_dut_mcm_write(hart_id_t hart, mem_cl_t& m) {
   // A dropped drain discards its stores, so the line must keep its pre-drain
   // value in whisper after the merge-buffer bookkeeping.
   const bool restore_line = m.dropped && FLAGS_mcm_restore_dropped_drain;
+  // A provisional write may still be discarded by the DUT; keep the old value
+  // so process_dut_mcm_write_undo can take it back.
+  const bool save_for_undo = m.provisional && !m.dropped && FLAGS_mcm_restore_dropped_drain;
   std::vector<std::pair<uint64_t, uint64_t>> saved_dwords;
-  if (restore_line) {
+  if (restore_line || save_for_undo) {
     for (unsigned dw = 0; dw < 8; dw++) {
       if (((m.mask >> (dw * 8)) & 0xff) == 0)
         continue;
@@ -2950,7 +2953,7 @@ void bridge::process_dut_mcm_write(hart_id_t hart, mem_cl_t& m) {
       uint64_t value = 0;
       bool peek_valid = false;
       if ((!cvm::registry::messenger.call<whisperClient<uint64_t>::whisperPeekRPC>(cvm::topology::get_from_hierarchy("TOP.PLATFORM.WHISPER_CLIENT", 0), hart, 'm', addr, value, peek_valid) || !peek_valid) && FLAGS_whisper_client_check) {
-        error("Hart {}: Failed to peek memory {:#x} before dropped mcm store drain\n", hart, addr);
+        error("Hart {}: Failed to peek memory {:#x} before mcm store drain\n", hart, addr);
         return;
       }
       saved_dwords.emplace_back(addr, value);
@@ -2961,6 +2964,20 @@ void bridge::process_dut_mcm_write(hart_id_t hart, mem_cl_t& m) {
   if ((!cvm::registry::messenger.call<whisperClient<uint64_t>::whisperMcmWriteRPC>(cvm::topology::get_from_hierarchy("TOP.PLATFORM.WHISPER_CLIENT", 0), hart, m.cycle, m.pa, 64, data, m.mask, m.error, valid) || !valid) && FLAGS_whisper_client_check) {
     error("Hart {}: Failed mcm store drain\n", hart);
     return;
+  }
+
+  if (save_for_undo) {
+    provisional_write_t saved{m.pa, m.mask, {}};
+    for (const auto& [addr, value] : saved_dwords) {
+      uint64_t written = 0;
+      for (unsigned b = 0; b < 8; b++)
+        written |= uint64_t(data[addr - m.pa + b]) << (b * 8);
+      saved.dwords.push_back({addr, value, written});
+    }
+    provisional_writes_[m.write_id] = std::move(saved);
+    saved_dwords.clear();
+  } else if (m.provisional) {
+    provisional_writes_.erase(m.write_id); // this write is not undoable, and the saved one is final
   }
 
   for (const auto& [addr, value] : saved_dwords) {
@@ -2979,6 +2996,48 @@ void bridge::process_dut_mcm_write(hart_id_t hart, mem_cl_t& m) {
     log_str += fmt::format("{:02x}", data[i]);
   log_str += fmt::format("]\n");
   bridge_log(cvm::HIGH, fmt::to_string(log_str));
+}
+
+// The DUT discarded a write it had reported as provisional: put back the bytes
+// it changed.
+void bridge::process_dut_mcm_write_undo(hart_id_t hart, const mem_cl_t& m) {
+  if (end_mcm_ || !FLAGS_mcm_restore_dropped_drain)
+    return;
+
+  auto it = provisional_writes_.find(m.write_id);
+  if (it == provisional_writes_.end() || it->second.pa != m.pa) {
+    // Whisper never saw the write (e.g. MCM was not enabled yet), so there is nothing to undo.
+    bridge_log(cvm::MEDIUM, "<{}> mcm_write undo ignored, write was not reported [addr={:#x}, write_id={}]\n", m.cycle, m.pa, m.write_id);
+    return;
+  }
+  const provisional_write_t saved = std::move(it->second);
+  provisional_writes_.erase(it);
+
+  const auto whisper = cvm::topology::get_from_hierarchy("TOP.PLATFORM.WHISPER_CLIENT", 0);
+  for (const auto& [addr, before, written] : saved.dwords) {
+    uint64_t current = 0;
+    bool valid = false;
+    if ((!cvm::registry::messenger.call<whisperClient<uint64_t>::whisperPeekRPC>(whisper, hart, 'm', addr, current, valid) || !valid) && FLAGS_whisper_client_check) {
+      error("Hart {}: Failed to peek memory {:#x} to undo mcm store drain\n", hart, addr);
+      return;
+    }
+    uint64_t value = current;
+    for (unsigned b = 0; b < 8; b++) {
+      const uint64_t byte = 0xffull << (b * 8);
+      // A byte that no longer holds the written value belongs to a newer write.
+      if (((saved.mask >> (addr - saved.pa + b)) & 1) && ((current ^ written) & byte) == 0)
+        value = (value & ~byte) | (before & byte);
+    }
+    if (value == current)
+      continue;
+    valid = false;
+    if ((!cvm::registry::messenger.call<whisperClient<uint64_t>::whisperPokeMemRPC>(whisper, hart, m.cycle, 'm', addr, 8, value, true, false, valid) || !valid) && FLAGS_whisper_client_check) {
+      error("Hart {}: Failed to restore memory {:#x} to undo mcm store drain\n", hart, addr);
+      return;
+    }
+  }
+  bridge_log(cvm::MEDIUM, "<{}> mcm_write undone [addr={:#x}, mask={:016x}, write_id={}]\n",
+             m.cycle, saved.pa, saved.mask, m.write_id);
 }
 
 // Process inst fetches

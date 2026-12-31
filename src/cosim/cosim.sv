@@ -1307,6 +1307,10 @@ end
     assign m_mcmi_writes[n].data.mask = mcmi_write[n].mask;
     assign m_mcmi_writes[n].data.data = mcmi_write[n].data;
     assign m_mcmi_writes[n].data.error = mcmi_write[n].error;
+    // Case equality: a DUT that does not drive these fields reports plain writes.
+    assign m_mcmi_writes[n].data.provisional = (mcmi_write[n].provisional === 1'b1);
+    assign m_mcmi_writes[n].data.undo = (mcmi_write[n].undo === 1'b1);
+    assign m_mcmi_writes[n].data.write_id = mcmi_write[n].write_id;
 
     assign mcmi_write_pokes[n] = mcmi_write[n].valid;
 
@@ -1315,7 +1319,8 @@ end
     assign mcmi_write_addr[n] = mcmi_write[n].addr;
     /* verilator lint_on WIDTHEXPAND */
     assign eot_write_found[n] = ((to_host == 1) & (eot_addr != '0) &
-                                 mcmi_write[n].valid & (mcmi_write[n].addr == $bits(mcmi_write[n].addr)'(eot_addr)) &
+                                 mcmi_write[n].valid & (mcmi_write[n].undo !== 1'b1) &
+                                 (mcmi_write[n].addr == $bits(mcmi_write[n].addr)'(eot_addr)) &
                                  mcmi_write[n].data[0] & (mcmi_write[n].data[63:56] == '0)) ? 1'b1 : 1'b0;
     assign eot_write_data[n] = (eot_write_found[n] == 1'b1) ?  mcmi_write[n].data[63:0] : '0;
   end

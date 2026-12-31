@@ -80,6 +80,7 @@ public:
   virtual void process_dut_mcm_insert(hart_id_t hart, mem_t& m) override;
   virtual void process_dut_mcm_bypass(hart_id_t hart, mem_t& m, bool cache) override;
   virtual void process_dut_mcm_write(hart_id_t hart, mem_cl_t& m) override;
+  virtual void process_dut_mcm_write_undo(hart_id_t hart, const mem_cl_t& m) override;
   virtual void process_dut_mcm_ifetch(hart_id_t hart, mem_t& m) override;
   virtual void process_dut_mcm_ievict(hart_id_t hart, mem_t& m) override;
 
@@ -307,6 +308,17 @@ private:
       {0x25C, "vstopei"}, // Virtual Supervisor Top External Interrupt
       {0xEB0, "vstopi"},  // Virtual Supervisor Top Interrupt
   };
+
+  // Last provisional write of each write_id, kept so it can be undone. The DUT may
+  // reuse a write_id only once the earlier write is final, so a newer write with
+  // the same write_id proves the older one is final.
+  struct provisional_write_t {
+    uint64_t pa;
+    uint64_t mask;
+    // {address, value before the write, value written}
+    std::vector<std::array<uint64_t, 3>> dwords;
+  };
+  std::unordered_map<uint8_t, provisional_write_t> provisional_writes_;
 
   // MCM order map needed for periodic cosim
   std::unordered_map<uint64_t, int> mcm_orders_;
