@@ -706,6 +706,13 @@ void bridge::process_dut_instr_retire(hart_id_t hart, rv_instr_t& d) {
     step_++;
     auto etime = std::chrono::high_resolution_clock::now();
     whisper_time_ = whisper_time_ + (duration_cast<std::chrono::microseconds>(etime - stime).count());
+    // Interrupts raised by a hart's own CSR write must be taken without deferral
+    if (check_mip_after_csr_step_) {
+      std::bitset<64> mip_after_step;
+      peek_mip(hart, d.cycle, mip_after_step);
+      const std::bitset<64> mip_changed_by_csr = mip_before_csr_step_ ^ mip_after_step;
+      tmp_mip_latest_ = (tmp_mip_latest_ & ~mip_changed_by_csr) | (mip_after_step & mip_changed_by_csr);
+    }
   }
   // Update cac with whisper state
   if (!psc_stepping_) {
@@ -1237,6 +1244,7 @@ void bridge::pre_step_nmi_check(hart_id_t hart, const rv_instr_t& d, whisper_sta
 
 void bridge::pre_step_interrupt_process(hart_id_t hart, const rv_instr_t& d) {
   ++retire_count_;
+  check_mip_after_csr_step_ = false;
   // Set mip ages for resynch cases
   if (prev_hw_mip_ != hw_mip_)
     hw_mip_age_ = 0;
@@ -1258,6 +1266,9 @@ void bridge::pre_step_interrupt_process(hart_id_t hart, const rv_instr_t& d) {
   bool w_intr = false, w_virt_mode = false;
   uint64_t w_cause = 0;
   check_interrupt(hart, d.cycle, w_intr, w_cause, w_virt_mode);
+
+  if (!d.intr && w_intr)
+    defer_unseen_interrupt(hart, d.cycle);
 
   // Age a deferred interrupt only once the DUT mip shows its cause pending;
   // retires spent in the pin-to-mip pipeline lie outside the retire-queue
@@ -1327,6 +1338,11 @@ void bridge::pre_step_interrupt_process(hart_id_t hart, const rv_instr_t& d) {
   // Update last_step_mip_ for next step
   last_step_mip_ = tmp_mip_latest_;
   mip_changed_since_last_step_.reset();
+
+  uint32_t csr_addr = 0;
+  check_mip_after_csr_step_ = cosim_util::is_csr_opcode(d.opcode, csr_addr);
+  if (check_mip_after_csr_step_)
+    peek_mip(hart, d.cycle, mip_before_csr_step_);
 }
 
 // A cause the DUT mip shows pending now, or showed until a few retires ago. The
@@ -3287,6 +3303,7 @@ void bridge::process_dut_timer(hart_id_t hart, rv_intr_t& i) {
   if (FLAGS_poke_mip_timer) {
     poke_mip(hart, i.cycle, mip_);
   } else {
+    defer_unseen_interrupt(hart, i.cycle, i.intr_during_ucode);
     peek_mip(hart, i.cycle, tmp_mip_prev_);
     if (i.size < 8) {
       uint64_t w_data;
@@ -3306,6 +3323,19 @@ void bridge::process_dut_timer(hart_id_t hart, rv_intr_t& i) {
     } else
       poke_time_csr(hart, i.cycle, i.timeCsr, i.intr_during_ucode);
   }
+}
+
+// Whisper has a shared timer; updating time in one hart can trigger a *timecmp interrupt in another hart
+void bridge::defer_unseen_interrupt(hart_id_t hart, uint64_t cycle, bool intr_during_ucode) {
+  std::bitset<64> current_mip;
+  peek_mip(hart, cycle, current_mip);
+  const std::bitset<64> unseen_mip = current_mip & ~tmp_mip_latest_;
+  if (unseen_mip.none())
+    return;
+  tmp_mip_prev_ = tmp_mip_latest_;
+  tmp_mip_latest_ |= unseen_mip;
+  check_mip_change(tmp_mip_prev_, tmp_mip_latest_);
+  check_and_defer_interrupt(hart, cycle, tmp_mip_latest_, intr_during_ucode);
 }
 
 void bridge::poke_time_csr(hart_id_t hart, uint64_t time, uint64_t time_csr, bool intr_during_ucode) {
