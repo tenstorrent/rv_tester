@@ -53,6 +53,7 @@ DEFINE_bool(topei_resynch, true, "Resynch whisper with dut state on topei mismat
 DEFINE_bool(hw_ras_interrupt_resynch, true, "Resynch whisper with dut state for hw ras mismatch which can only be cleared from hardware source, LO PRI RAS, HI_PRI_RAS or BUSERR");
 
 DEFINE_uint64(topei_claim_threshold, 1, "Replay claim process N times on topei mismatch condition to match DUT");
+DEFINE_uint64(topei_claim_msi_window, 2, "Bridge cycle stamps (tester clock) ahead of the retire of a topei claim within which a delivered MSI can have followed the claim in the DUT");
 DEFINE_bool(intr_timeout_resynch, false, "Ignore whisper timeout error condition");
 DEFINE_uint32(intr_assert_timeout_resynch, 64, "async intr may take some get asserted in (DUT)mip, resynch within this many instructions");
 DEFINE_uint32(dut_mip_resynch_age, 2, "a newly asserted interrupt may not show up in the MIP if the next instruction is CSRR MIP");
@@ -291,6 +292,9 @@ void bridge::reset(bool rebuild_whisper) {
   imsic_msi_ahead_.clear();
   imsic_file_bypass_.clear();
   imsic_bypass_held_mip_.reset();
+  imsic_file_msi_.clear();
+  imsic_claim_order_.clear();
+  imsic_claimed_identity_.clear();
 
   // Parse plusargs and store in containers
   cosim_resynch_excp_addr_ = parser::parse_input(FLAGS_cosim_resynch_excp_addr, parser::type_tag<parser::pair_map<uint64_t, uint64_t>>{});
@@ -700,6 +704,7 @@ void bridge::process_dut_instr_retire(hart_id_t hart, rv_instr_t& d) {
 
   // Handle pre-step condition - LR/SC fail
   pre_step_lrsc_poke(hart, d);
+  imsic_claim_order_pre_step(hart, d);
 
   // Step whisper
   w_.clear();
@@ -762,6 +767,7 @@ void bridge::process_dut_instr_retire(hart_id_t hart, rv_instr_t& d) {
     ppw_ = pw_;
     pw_ = w;
     pd_ = d;
+    imsic_claim_order_post_step(d, w);
     // Check dut vs whisper
     compare_dut_whisper_state(hart, w, d);
     // Save whisper state
@@ -772,6 +778,7 @@ void bridge::process_dut_instr_retire(hart_id_t hart, rv_instr_t& d) {
     hw_mip_age_++;
     e_mip_age_++;
     msi_.clear();
+    imsic_file_msi_.clear();
   }
 
   // TLB checks
@@ -2635,6 +2642,10 @@ bool bridge::intr_csrs_mismatch(const hart_id_t& hart, const std::string& instr,
       }
     }
   }
+  if (FLAGS_topei_resynch && imsic_claim_order_resynch(hart, d))
+    return true;
+  if (imsic_claimed_identity_reported(d))
+    return false;
   if (FLAGS_topei_resynch && (csr_addr == mtopei.address || csr_addr == stopei.address || csr_addr == vstopei.address)) {
     if (e_mip_age_ < FLAGS_mip_resynch_threshold || msi_.size() != 0) {
       bridge_log(cvm::MEDIUM, "<{}> Resynch: Reason=[topei_mismatch]\n", cycle);
@@ -2804,6 +2815,9 @@ void bridge::resynch(hart_id_t hart, const rv_instr_t& d) {
 }
 
 void bridge::topei_resynch(hart_id_t hart, const rv_instr_t& d, const csr_t& csr) {
+  // The claim was replayed on the file in the order the DUT reported.
+  if (imsic_claim_order_resolved_)
+    return;
   bridge_log(cvm::MEDIUM, "<{}> topei resynch\n", d.cycle);
 
   // First, replay the csr operation to claim the same old MSI IID as DUT
@@ -3317,6 +3331,7 @@ void bridge::process_dut_imsic_msi(hart_id_t hart, mem_t& m) {
   release_imsic_guest_bypass(hart, m);
   release_imsic_file_bypass(hart, m);
   release_imsic_bypass_hold(m);
+  note_imsic_file_msi(hart, m);
   process_imsic_msi(hart, m);
 }
 
@@ -3712,6 +3727,211 @@ void bridge::expire_imsic_file_bypass(hart_id_t hart, uint64_t cycle) {
       process_imsic_msi(hart, m);
     }
   }
+}
+
+static uint32_t topei_identity(uint64_t topei) {
+  return static_cast<uint32_t>((topei >> 16) & 0x7ff);
+}
+
+// A record describes one difference between the two claim orders. A second
+// delivery of either identity, or another claim whose own order is open,
+// changes that difference in a way the record does not follow, so the record
+// ends there.
+void bridge::close_imsic_claim_order(bool machine, uint64_t cycle, const char* reason) {
+  const auto order = std::find_if(imsic_claim_order_.begin(), imsic_claim_order_.end(), [machine](const imsic_claim_order_t& o) { return o.machine == machine; });
+  if (order == imsic_claim_order_.end())
+    return;
+  ++imsic_claim_order_closed_count_;
+  bridge_log(cvm::MEDIUM, "<{}> IMSIC claim order: {} file record closed, {} [dut_pending={:#x} dut_claimed={:#x}] after {} cycles, {} retires\n", cycle, machine ? "M" : "S", reason,
+             order->dut_pending, order->dut_claimed, static_cast<int64_t>(cycle) - static_cast<int64_t>(order->origin.cycle), retire_count_ - order->origin.retire);
+  imsic_claim_order_.erase(order);
+}
+
+// The topei value ahead of the poke is the one a claim executed before the
+// delivery reads. A rejected peek leaves no such value, and the write is then
+// recorded as leaving the top identity unchanged.
+void bridge::note_imsic_file_msi(hart_id_t hart, const mem_t& m) {
+  bool machine = false;
+  if (!imsic_file_write_of_hart(hart, m.pa, m.data, machine))
+    return;
+  const uint32_t identity = static_cast<uint32_t>(m.data);
+  const auto order = std::find_if(imsic_claim_order_.begin(), imsic_claim_order_.end(), [machine](const imsic_claim_order_t& o) { return o.machine == machine; });
+  if (order != imsic_claim_order_.end() && (order->dut_pending == identity || order->dut_claimed == identity))
+    close_imsic_claim_order(machine, m.cycle, "identity delivered again");
+  std::erase_if(imsic_claimed_identity_, [machine, identity](const imsic_claimed_identity_t& claimed) { return claimed.machine == machine && claimed.identity == identity; });
+  const uint64_t topei_addr = machine ? mtopei.address : stopei.address;
+  uint64_t top = 0;
+  bool valid = false;
+  if (!cvm::registry::messenger.call<whisperClient<uint64_t>::whisperPeekRPC>(cvm::topology::get_from_hierarchy("TOP.PLATFORM.WHISPER_CLIENT", 0), hart, 'c', topei_addr, top, valid) || !valid)
+    top = uint64_t{identity} << 16;
+  imsic_file_msi_.push_back({machine, m.pa, identity, topei_identity(top), m.cycle});
+}
+
+// The DUT executes a topei claim ahead of its retire, and the retire stream
+// does not carry that point. One write delivered to the same file within
+// topei_claim_msi_window cycle stamps of the retire can therefore lie on either
+// side of the claim in the DUT, while Whisper has it applied ahead of the claim.
+// A claim with a destination reports its identity and is replayed on a mismatch;
+// one without is recorded here, with the identity Whisper is about to claim.
+void bridge::imsic_claim_order_pre_step(hart_id_t hart, const rv_instr_t& d) {
+  imsic_topei_step_ = {};
+  imsic_claim_order_resolved_ = false;
+  uint32_t csr_addr = 0;
+  if (patch_mode_ != NO_PATCH || d.trap || d.nmi || !cosim_util::is_csr_opcode(d.opcode, csr_addr))
+    return;
+  // stopei addresses a guest file in a virtualized mode.
+  const bool machine = csr_addr == mtopei.address;
+  if (!machine && (csr_addr != stopei.address || d.priv == VS || d.priv == VU))
+    return;
+  constexpr uint32_t funct3_write_mask = 0x3;
+  constexpr uint32_t funct3_csrrw = 0x1;
+  const uint32_t funct3 = (d.opcode >> 12) & 0x7;
+  const uint32_t rs1 = (d.opcode >> 15) & 0x1f;
+  const uint32_t rd = (d.opcode >> 7) & 0x1f;
+  const bool write = (funct3 & funct3_write_mask) == funct3_csrrw || rs1 != 0;
+  const auto in_file = [machine](const auto& entry) { return entry.machine == machine; };
+  const auto msis = std::count_if(imsic_file_msi_.begin(), imsic_file_msi_.end(), in_file);
+  bool tracked = std::any_of(imsic_claim_order_.begin(), imsic_claim_order_.end(), in_file);
+  if (tracked && write && (rd == 0 || msis != 0)) {
+    close_imsic_claim_order(machine, d.cycle, rd == 0 ? "file claimed again before a topei value was reported" : "claim with a destination retired with a write of its own delivered");
+    tracked = false;
+  }
+  bool candidate = false;
+  if (!tracked && write && rd == 0 && msis == 1) {
+    const auto msi = std::find_if(imsic_file_msi_.begin(), imsic_file_msi_.end(), in_file);
+    candidate = d.cycle >= msi->cycle && d.cycle - msi->cycle <= FLAGS_topei_claim_msi_window;
+  }
+  uint32_t top_before = 0;
+  if (candidate) {
+    const uint64_t topei_addr = machine ? mtopei.address : stopei.address;
+    uint64_t top = 0;
+    bool valid = false;
+    candidate = cvm::registry::messenger.call<whisperClient<uint64_t>::whisperPeekRPC>(cvm::topology::get_from_hierarchy("TOP.PLATFORM.WHISPER_CLIENT", 0), hart, 'c', topei_addr, top, valid) && valid;
+    top_before = topei_identity(top);
+  }
+  imsic_topei_step_ = {true, machine, write, candidate, rd, top_before};
+}
+
+bool bridge::imsic_topei_step_values(const rv_instr_t& d, uint64_t& dut, uint64_t& iss) const {
+  const uint32_t rd = imsic_topei_step_.rd;
+  const auto value_of = [rd](const std::vector<gpr_t>& gprs, uint64_t& value) {
+    const auto gpr = std::find_if(gprs.begin(), gprs.end(), [rd](const gpr_t& g) { return g.valid && g.rd_addr == rd; });
+    if (gpr == gprs.end())
+      return false;
+    value = gpr->rd_wdata;
+    return true;
+  };
+  return value_of(d.gpr, dut) && value_of(w_.gpr, iss);
+}
+
+// The orders differ only when the write made its identity the top one and
+// Whisper's claim took it: a claim ahead of the write takes the previous top
+// and leaves the new identity pending. A later topei value that matches
+// Whisper's, where the other order would have shown dut_pending, proves the
+// DUT applied the write first as well.
+void bridge::imsic_claim_order_post_step(const rv_instr_t& d, const whisper_state_t& w) {
+  const imsic_topei_step_t& access = imsic_topei_step_;
+  if (!access.valid || w.trap)
+    return;
+  const auto in_file = [&access](const auto& entry) { return entry.machine == access.machine; };
+  const auto order = std::find_if(imsic_claim_order_.begin(), imsic_claim_order_.end(), in_file);
+  if (order == imsic_claim_order_.end()) {
+    const auto msi = std::find_if(imsic_file_msi_.begin(), imsic_file_msi_.end(), in_file);
+    if (!access.candidate || msi == imsic_file_msi_.end() || msi->top_before == msi->identity || access.top_before != msi->identity)
+      return;
+    imsic_claim_order_.push_back({access.machine, msi->pa, msi->identity, msi->top_before, {d.cycle, retire_count_}});
+    ++imsic_claim_order_armed_count_;
+    bridge_log(cvm::MEDIUM, "<{}> IMSIC claim order: {} file claim without a destination took identity {:#x}, delivered {} cycle stamps ahead of its retire; a claim ahead of the delivery takes {:#x}\n", d.cycle,
+               access.machine ? "M" : "S", msi->identity, d.cycle - msi->cycle, msi->top_before);
+    return;
+  }
+  uint64_t dut = 0;
+  uint64_t iss = 0;
+  if (access.rd == 0 || !imsic_topei_step_values(d, dut, iss))
+    return;
+  const uint32_t iss_identity = topei_identity(iss);
+  if (dut == iss && (iss_identity == 0 || order->dut_pending < iss_identity))
+    close_imsic_claim_order(access.machine, d.cycle, "the DUT reported the order Whisper applied");
+}
+
+// The DUT reports as top the identity that Whisper's recorded claim took: the
+// DUT claimed ahead of the delivery. Whisper's file is brought to that order,
+// with dut_pending set pending and dut_claimed claimed. A claim with a
+// destination is undone first and repeated on the corrected file; when it
+// took dut_claimed in Whisper the two files already agree.
+bool bridge::imsic_claim_order_resynch(hart_id_t hart, const rv_instr_t& d) {
+  const imsic_topei_step_t access = imsic_topei_step_;
+  if (!access.valid || access.rd == 0)
+    return false;
+  const auto order = std::find_if(imsic_claim_order_.begin(), imsic_claim_order_.end(), [&access](const imsic_claim_order_t& o) { return o.machine == access.machine; });
+  uint64_t dut = 0;
+  uint64_t iss = 0;
+  if (order == imsic_claim_order_.end() || !imsic_topei_step_values(d, dut, iss))
+    return false;
+  const uint32_t iss_identity = topei_identity(iss);
+  if (topei_identity(dut) != order->dut_pending || (iss_identity != 0 && iss_identity <= order->dut_pending))
+    return false;
+
+  const imsic_claim_order_t resolved = *order;
+  imsic_claim_order_.erase(order);
+  const uint64_t topei_addr = access.machine ? mtopei.address : stopei.address;
+  bool withdrawn = false;
+  if (!access.write || iss_identity != resolved.dut_claimed) {
+    if (access.write) {
+      if (iss_identity != 0)
+        poke_mem(hart, d.cycle, resolved.pa, 4, iss_identity, false, false);
+      poke_mem(hart, d.cycle, resolved.pa, 4, resolved.dut_pending, false, false);
+    } else {
+      mem_t m;
+      m.valid = true;
+      m.cycle = d.cycle;
+      m.pa = resolved.pa;
+      m.data = resolved.dut_pending;
+      m.size = 4;
+      m.intr_during_ucode = false;
+      process_imsic_msi(hart, m);
+    }
+    if (resolved.dut_claimed != 0)
+      withdrawn = imsic_file_identity_visible(hart, d.cycle, access.machine, resolved.pa, resolved.dut_claimed, true);
+    if (access.write) {
+      uint64_t top = 0;
+      peek_resource(hart, 'c', topei_addr, top);
+      if (topei_identity(top) == resolved.dut_pending)
+        poke_resource(hart, d.cycle, 'c', topei_addr, top);
+    }
+  }
+  if (resolved.dut_claimed != 0)
+    imsic_claimed_identity_.push_back({access.machine, resolved.dut_claimed});
+  ++imsic_claim_order_reconciled_count_;
+  imsic_claim_order_resolved_ = true;
+  bridge_log(cvm::MEDIUM, "<{}> Resynch: Reason=[imsic_claim_order] [{} file dut={:#x} iss={:#x} dut_pending={:#x} dut_claimed={:#x} withdrawn={}] after {} cycles, {} retires\n", d.cycle,
+             access.machine ? "M" : "S", dut, iss, resolved.dut_pending, resolved.dut_claimed, withdrawn, static_cast<int64_t>(d.cycle) - static_cast<int64_t>(resolved.origin.cycle),
+             retire_count_ - resolved.origin.retire);
+  return true;
+}
+
+// The DUT holds an identity only through a delivered write or a CSR write
+// that Whisper executes as well. A kept identity that the DUT reports as top,
+// while Whisper's own value shows the file without it, therefore was not
+// claimed by the DUT: the reconciliation's inference is contradicted and the
+// mismatch is left to fail the compare.
+bool bridge::imsic_claimed_identity_reported(const rv_instr_t& d) {
+  const imsic_topei_step_t& access = imsic_topei_step_;
+  uint64_t dut = 0;
+  uint64_t iss = 0;
+  if (!access.valid || access.rd == 0 || imsic_claimed_identity_.empty() || !imsic_topei_step_values(d, dut, iss))
+    return false;
+  const uint32_t dut_identity = topei_identity(dut);
+  const uint32_t iss_identity = topei_identity(iss);
+  const bool kept = std::any_of(imsic_claimed_identity_.begin(), imsic_claimed_identity_.end(), [&access, dut_identity](const imsic_claimed_identity_t& claimed) {
+    return claimed.machine == access.machine && claimed.identity == dut_identity;
+  });
+  if (!kept || (iss_identity != 0 && iss_identity <= dut_identity))
+    return false;
+  ++imsic_claim_order_refused_count_;
+  bridge_log(cvm::MEDIUM, "<{}> IMSIC claim order: {} file reports identity {:#x} as top, which a reconciliation took as claimed by the DUT and no write delivered since [dut={:#x} iss={:#x}]\n", d.cycle,
+             access.machine ? "M" : "S", dut_identity, dut, iss);
+  return true;
 }
 
 void bridge::process_imsic_msi(hart_id_t hart, const mem_t& m) {
@@ -4348,6 +4568,8 @@ void bridge::report_metrics() {
   print(cvm::MEDIUM, "IMSIC M/S-file bypass summary: tracked={} withheld={} released_by_msi={} expired={} msi_ahead={} residual_in_flight={}\n",
         imsic_file_bypass_tracked_count_, imsic_file_bypass_withheld_count_, imsic_file_bypass_msi_release_count_, imsic_file_bypass_expired_count_,
         imsic_file_bypass_msi_ahead_count_, imsic_file_bypass_.size());
+  print(cvm::MEDIUM, "IMSIC claim order summary: armed={} reconciled={} closed={} refused={} open={}\n", imsic_claim_order_armed_count_, imsic_claim_order_reconciled_count_,
+        imsic_claim_order_closed_count_, imsic_claim_order_refused_count_, imsic_claim_order_.size());
   for (size_t cause = 0; cause < imsic_bypass_held_mip_.size(); ++cause) {
     if (imsic_bypass_held_mip_.test(cause))
       print(cvm::MEDIUM, "IMSIC bypass residual hold: {} armed at cycle {}, {} retires before termination\n", intr_name(cause),

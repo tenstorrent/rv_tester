@@ -229,6 +229,13 @@ private:
   void release_imsic_file_bypass(hart_id_t hart, const mem_t& m);
   void expire_imsic_file_bypass(hart_id_t hart, uint64_t cycle);
   void expire_imsic_msi_ahead();
+  void note_imsic_file_msi(hart_id_t hart, const mem_t& m);
+  void imsic_claim_order_pre_step(hart_id_t hart, const rv_instr_t& d);
+  void imsic_claim_order_post_step(const rv_instr_t& d, const whisper_state_t& w);
+  bool imsic_claim_order_resynch(hart_id_t hart, const rv_instr_t& d);
+  bool imsic_claimed_identity_reported(const rv_instr_t& d);
+  bool imsic_topei_step_values(const rv_instr_t& d, uint64_t& dut, uint64_t& iss) const;
+  void close_imsic_claim_order(bool machine, uint64_t cycle, const char* reason);
   void poke_non_standard_interrupt(hart_id_t hart, uint64_t cycle, std::bitset<64> non_std_mip_bits, bool intr_during_ucode);
   bool check_and_defer_interrupt(hart_id_t hart, uint64_t time, std::bitset<64> mip, bool intr_during_ucode = false);
   void check_interrupt(hart_id_t hart, uint64_t cycle, bool& taken, uint64_t& cause, bool& virt_mode);
@@ -551,6 +558,54 @@ private:
   uint64_t imsic_file_bypass_msi_release_count_ = 0;
   uint64_t imsic_file_bypass_expired_count_ = 0;
   uint64_t imsic_file_bypass_msi_ahead_count_ = 0;
+  // Writes delivered to the machine or supervisor file since the last retire,
+  // each with the identity topei reported ahead of it: the identity a claim
+  // executed before the delivery takes.
+  struct imsic_file_msi_t {
+    bool machine = false;
+    uint64_t pa = 0;
+    uint32_t identity = 0;
+    uint32_t top_before = 0;
+    uint64_t cycle = 0;
+  };
+  std::vector<imsic_file_msi_t> imsic_file_msi_;
+  // A claim that reports no destination value and took, in Whisper, the
+  // identity of a write delivered just ahead of its retire. The DUT executes
+  // the claim ahead of its retire, so it can have claimed before the delivery:
+  // it then still holds dut_pending and has claimed dut_claimed (0: none).
+  // The next topei value the DUT reports for the file tells the orders apart.
+  struct imsic_claim_order_t {
+    bool machine = false;
+    uint64_t pa = 0;
+    uint32_t dut_pending = 0;
+    uint32_t dut_claimed = 0;
+    imsic_bypass_hold_origin_t origin{};
+  };
+  std::vector<imsic_claim_order_t> imsic_claim_order_;
+  // Identities a reconciliation took out of Whisper's file. That the DUT
+  // claimed them is inferred, not reported, so each is kept until a write
+  // delivers it again: the DUT reporting one as top before then contradicts
+  // the inference.
+  struct imsic_claimed_identity_t {
+    bool machine = false;
+    uint32_t identity = 0;
+  };
+  std::vector<imsic_claimed_identity_t> imsic_claimed_identity_;
+  // The machine- or supervisor-file topei access of the retire in flight.
+  struct imsic_topei_step_t {
+    bool valid = false;
+    bool machine = false;
+    bool write = false;
+    bool candidate = false;
+    uint32_t rd = 0;
+    uint32_t top_before = 0;
+  };
+  imsic_topei_step_t imsic_topei_step_{};
+  bool imsic_claim_order_resolved_ = false;
+  uint64_t imsic_claim_order_armed_count_ = 0;
+  uint64_t imsic_claim_order_reconciled_count_ = 0;
+  uint64_t imsic_claim_order_closed_count_ = 0;
+  uint64_t imsic_claim_order_refused_count_ = 0;
   std::bitset<64> trap_restored_mip_ = 0;
   std::bitset<64> trap_withheld_mip_ = 0;
   bool trap_restore_at_patch_exit_ = false;
